@@ -23,11 +23,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 fn _parse_tmp_gdtf_folder() -> Result<(), Box<dyn Error>> {
     let xml = std::fs::read_to_string("/tmp/gdtf/description.xml")?;
 
-    // 1. Erzeuge den Deserializer manuell
-    let mut deserializer = quick_xml::de::Deserializer::from_str(&xml);
-
-    // 2. Wende den Path-Tracker an
-    let gdtf: Gdtf = match serde_path_to_error::deserialize(&mut deserializer) {
+    let gdtf = match Gdtf::from_xml(&xml) {
         Ok(parsed) => parsed,
         Err(err) => {
             eprintln!("❌ PARSER-FEHLER!");
@@ -92,9 +88,9 @@ pub fn run_gdtf_api_stress_test() -> Result<(), Box<dyn std::error::Error>> {
             Some(id) => id,
             None => continue, // Überspringen, falls rid fehlt oder defekt ist
         };
-        if rid != 163307 {
-            continue;
-        }
+        // if rid != 163307 {
+        //     continue;
+        // }
         let name = fixture.get("fixture").and_then(|v| v.as_str()).unwrap_or("Unknown");
         let manufacturer = fixture.get("manufacturer").and_then(|v| v.as_str()).unwrap_or("Unknown");
         let revision = fixture.get("revision").and_then(|v| v.as_str()).unwrap_or("Unknown");
@@ -189,8 +185,7 @@ pub fn run_gdtf_api_stress_test() -> Result<(), Box<dyn std::error::Error>> {
         std::io::Write::flush(&mut std::io::stdout()).unwrap();
 
         // 6. Den Serde-Parser draufjagen
-        let mut deserializer = quick_xml::de::Deserializer::from_str(&xml_data);
-        match serde_path_to_error::deserialize::<_, Gdtf>(&mut deserializer) {
+        match Gdtf::from_xml(&xml_data) {
             Ok(mut gdtf) => {
                 print!("\r\x1b[2K Verifying {}: {}@{}@{} (RID: {})", fixture_count, manufacturer, name, revision, rid);
                 std::io::Write::flush(&mut std::io::stdout()).unwrap();

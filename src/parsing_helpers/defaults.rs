@@ -1,7 +1,7 @@
 use arrayvec::ArrayVec;
 use crate::parsing_helpers::{ColorCie, DMXBreak, DMXOffset, DmxValue, Float, HighlightValue, Matrix};
 use crate::parsing_helpers::DmxValue::Mirroring;
-use crate::parsing_helpers::names_and_references::Name;
+use crate::parsing_helpers::names_and_references::{Name, TopLevelGeometryNameReference};
 
 pub fn default_dmx_break() -> DMXBreak {
     DMXBreak::Value(1)
@@ -12,6 +12,8 @@ pub fn default_dmx_offset() -> DMXOffset { DMXOffset(ArrayVec::new()) }
 pub fn default_highlight_value() -> HighlightValue { HighlightValue(None) }
 
 pub fn default_name() -> Name { Name::new("".into()).unwrap() }
+
+pub fn default_top_level_geometry_name() -> TopLevelGeometryNameReference { TopLevelGeometryNameReference(default_name()) }
 
 pub fn default_color_space_name() -> Name { Name::new("Default".into()).unwrap() }
 

@@ -7,14 +7,15 @@ use bytes::Bytes;
 use serde::{Deserialize, Deserializer};
 use serde::de::IntoDeserializer;
 use zip::ZipArchive;
+use gdtf_derive::GdtfVerify;
 use crate::gdtf_xml_scheme::attribute_definitions::{ActivationGroup, Attribute, Feature, FeatureGroup, SubPhysicalUnit};
 use crate::gdtf_xml_scheme::dmx_modes::{ChannelFunction, DMXChannel, DMXMode, LogicalChannel};
 use crate::gdtf_xml_scheme::FixtureType;
-use crate::gdtf_xml_scheme::geometries::{GeometryItem, GeometryReference, GeometryReferenceDmxBreak, LaserChildren, WiringObjectChild};
+use crate::gdtf_xml_scheme::geometries::{GeometryItem, GeometryReference, GeometryReferenceDmxBreak, TopLevelGeometry};
 use crate::gdtf_xml_scheme::models::{Model, Models};
 use crate::gdtf_xml_scheme::physical_descriptions::{ColorSpace, DmxProfile, Emitter, Filter, Gamut};
 use crate::gdtf_xml_scheme::wheels::Wheel;
-use crate::parsing_helpers::{is_invalid_but_gdtf_name_we_allow_it, is_valid_gdtf_name_char};
+use crate::parsing_helpers::{is_invalid_but_gdtf_name_we_allow_it, is_valid_gdtf_name_char, SemiUniqueBreak};
 use crate::parsing_helpers::names_and_references::PathResult::*;
 use crate::parsing_helpers::verification::{Verify, VerificationRoots, VerifyWarning};
 use crate::parsing_helpers::verification::VerifyWarning::{ConstraintIgnored, FallbackUsed, ProcessingSkipped};
@@ -24,12 +25,12 @@ pub struct Name(String);
 
 impl <'de> Deserialize<'de> for Name {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error> where D: Deserializer<'de> {
+        // Not trimmed, because NodePaths contain the exact name, including spaces at the end
         let s = String::deserialize(deserializer)?;
-        let trimmed = s.trim();
 
-        Self::new(trimmed).map_err(|_| serde::de::Error::custom(format!(
+        Self::new(&s).map_err(|_| serde::de::Error::custom(format!(
             "Invalid GDTF name: Contains restricted characters according to DIN SPEC 15800, Annex C. Got {}",
-            trimmed
+            s
         )))
     }
 }
@@ -70,23 +71,24 @@ impl Name {
     }
 }
 
+/// Refers to a model by its name
 #[derive(Debug, Clone, PartialEq)]
-pub struct ModelName(pub Name);
+pub struct ModelReference(pub Name);
 
-impl<'de> Deserialize<'de> for ModelName {
+impl<'de> Deserialize<'de> for ModelReference {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error> where D: Deserializer<'de> {
         let name = Name::deserialize(deserializer)?;
-        Ok(ModelName(name))
+        Ok(ModelReference(name))
     }
 }
 
-impl Display for ModelName {
+impl Display for ModelReference {
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
         write!(f, "{}", self.0)
     }
 }
 
-impl ModelName {
+impl ModelReference {
     pub fn as_str(&self) -> &str {
         self.0.as_str()
     }
@@ -96,33 +98,41 @@ impl ModelName {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GeometryName(pub Name);
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(transparent)]
+pub struct OptionalModelReference(pub Option<ModelReference>);
 
-impl<'de> Deserialize<'de> for GeometryName {
+/// Refers to any geometry by its name. Not to be confused with GeometryReference, which is a geometry itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GeometryNameReference(pub Name);
+
+impl<'de> Deserialize<'de> for GeometryNameReference {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error> where D: Deserializer<'de> {
         let name = Name::deserialize(deserializer)?;
-        Ok(GeometryName(name))
+        Ok(GeometryNameReference(name))
     }
 }
 
-impl Display for GeometryName {
+impl Display for GeometryNameReference {
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
         write!(f, "{}", self.0)
     }
 }
 
-impl GeometryName {
+impl GeometryNameReference {
     pub fn as_str(&self) -> &str {
         self.0.as_str()
     }
 
     pub fn from_geometry_item(item: &GeometryItem) -> Self {
-        GeometryName(Name(item.name()))
+        GeometryNameReference(Name(item.name()))
     }
 
-    pub fn get_this_geometry<'a>(&self, geometries: &'a [GeometryItem]) -> Option<&'a GeometryItem> {
-        Self::get_geometry(Box::new(geometries.iter()), self.as_str())
+    pub fn get_this_geometry<'a>(&self, geometries: &'a [TopLevelGeometry]) -> Option<&'a GeometryItem> {
+        Self::get_geometry(
+            geometries.iter().map(|g| &g.geometry),
+            self.as_str(),
+        )
     }
 
     fn get_geometry<'a>(mut geometries: impl Iterator<Item=&'a GeometryItem>, name: &str) -> Option<&'a GeometryItem> {
@@ -150,15 +160,9 @@ impl GeometryName {
             GeometryItem::MediaServerCamera(x) => Box::new(x.children.iter()),
             GeometryItem::MediaServerMaster(x) => Box::new(x.children.iter()),
             GeometryItem::Display(x) => Box::new(x.children.iter()),
-            GeometryItem::GeometryReference(_) => Box::new(std::iter::empty()),
-            GeometryItem::Laser(x) => Box::new(x.children.iter().filter_map(|c| match c {
-                LaserChildren::Protocol(_) => None,
-                LaserChildren::Geometry(y) => Some(y),
-            })),
-            GeometryItem::WiringObject(x) => Box::new(x.children.iter().filter_map(|c| match c {
-                WiringObjectChild::PinPatch(_) => None,
-                WiringObjectChild::Geometry(y) => Some(y),
-            })),
+            GeometryItem::GeometryReference(_) | GeometryItem::Unknown => Box::new(std::iter::empty()),
+            GeometryItem::Laser(x) => Box::new(x.children.iter()),
+            GeometryItem::WiringObject(x) => Box::new(x.children.iter()),
             GeometryItem::Inventory(x) => Box::new(x.children.iter()),
             GeometryItem::Structure(x) => Box::new(x.children.iter()),
             GeometryItem::Support(x) => Box::new(x.children.iter()),
@@ -166,15 +170,36 @@ impl GeometryName {
         }
     }
 
-    pub fn is_descendant_of(&self, parent: &TopLevelGeometryName, geometries: &[GeometryItem]) -> bool {
-        let Some(parent_geometry) = parent.get_this_geometry(geometries) else {
+    pub(super) fn children_mut(geometry: &mut GeometryItem) -> Option<&mut Vec<GeometryItem>> {
+        match geometry {
+            GeometryItem::Geometry(x) => Some(&mut x.children),
+            GeometryItem::Axis(x) => Some(&mut x.children),
+            GeometryItem::FilterBeam(x) => Some(&mut x.children),
+            GeometryItem::FilterColor(x) => Some(&mut x.children),
+            GeometryItem::FilterGobo(x) => Some(&mut x.children),
+            GeometryItem::FilterShaper(x) => Some(&mut x.children),
+            GeometryItem::Beam(x) => Some(&mut x.children),
+            GeometryItem::MediaServerLayer(x) => Some(&mut x.children),
+            GeometryItem::MediaServerCamera(x) => Some(&mut x.children),
+            GeometryItem::MediaServerMaster(x) => Some(&mut x.children),
+            GeometryItem::Display(x) => Some(&mut x.children),
+            GeometryItem::GeometryReference(_) | GeometryItem::Unknown => None,
+            GeometryItem::Laser(x) => Some(&mut x.children),
+            GeometryItem::WiringObject(x) => Some(&mut x.children),
+            GeometryItem::Inventory(x) => Some(&mut x.children),
+            GeometryItem::Structure(x) => Some(&mut x.children),
+            GeometryItem::Support(x) => Some(&mut x.children),
+            GeometryItem::Magnet(x) => Some(&mut x.children),
+        }
+    }
+
+    /// True for the top level geometry itself and everything below it. GeometryReferences are not followed.
+    pub fn is_part_of(&self, top_level: &TopLevelGeometryNameReference, geometries: &[TopLevelGeometry]) -> bool {
+        let Some(top_level) = top_level.get_this_geometry(geometries) else {
             return false;
         };
 
-        Self::contains_geometry(
-            Self::children(parent_geometry),
-            self.as_str(),
-        )
+        Self::contains_geometry(std::iter::once(&top_level.geometry), self.as_str())
     }
 
     fn contains_geometry<'a>(mut geometries: impl Iterator<Item=&'a GeometryItem>, name: &str) -> bool {
@@ -188,55 +213,53 @@ impl GeometryName {
 }
 
 
+/// Refers to a top level geometry by its name
 #[derive(Debug, Clone, PartialEq)]
-pub struct TopLevelGeometryName(pub(crate) Name);
+pub struct TopLevelGeometryNameReference(pub(crate) Name);
 
-impl<'de> Deserialize<'de> for TopLevelGeometryName {
+impl<'de> Deserialize<'de> for TopLevelGeometryNameReference {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error> where D: Deserializer<'de> {
         let name = Name::deserialize(deserializer)?;
-        Ok(TopLevelGeometryName(name))
+        Ok(TopLevelGeometryNameReference(name))
     }
 }
 
-impl Display for TopLevelGeometryName {
+impl Display for TopLevelGeometryNameReference {
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
         write!(f, "{}", self.0)
     }
 }
 
-impl TopLevelGeometryName {
+impl TopLevelGeometryNameReference {
     pub fn as_str(&self) -> &str {
         self.0.as_str()
     }
 
-    pub fn get_this_geometry<'a>(&self, geometries: &'a [GeometryItem]) -> Option<&'a GeometryItem> {
+    pub fn get_this_geometry<'a>(&self, geometries: &'a [TopLevelGeometry]) -> Option<&'a TopLevelGeometry> {
         geometries.iter().find(|geo|
-            geo.name() == self.as_str()
+            geo.geometry.name() == self.as_str()
         )
     }
 
-    pub fn get_referenced_geometries(&self, geometries: &[GeometryItem]) -> ReferencedGeometries {
-        let mut result = ReferencedGeometries::default();
-
+    pub fn get_referenced_geometries(&self, geometries: &[TopLevelGeometry]) -> Result<ReferencedGeometries, String> {
         let Some(top_level) = self.get_this_geometry(geometries) else {
-            unreachable!();
+            return Err(format!("Top-Level-Geometry {} not found", self));
         };
 
+        let mut result = ReferencedGeometries::default();
         let mut visited = vec![self.clone()];
 
-        Self::visit_geometry(top_level, geometries, None, &mut visited, &mut result);
+        Self::visit_geometry(&top_level.geometry, geometries, None, &mut visited, &mut result);
 
-
-        result
+        Ok(result)
     }
 
     fn visit_geometry(
-        geometry: &GeometryItem, all_geometries: &[GeometryItem], current_breaks: Option<&[GeometryReferenceDmxBreak]>,
-        visited: &mut Vec<TopLevelGeometryName>, result: &mut ReferencedGeometries
+        geometry: &GeometryItem, all_geometries: &[TopLevelGeometry], current_breaks: Option<&[GeometryReferenceDmxBreak]>,
+        visited: &mut Vec<TopLevelGeometryNameReference>, result: &mut ReferencedGeometries
     ) {
         match geometry {
             GeometryItem::GeometryReference(reference) => {
-                println!("{:?}", reference);
                 Self::visit_reference(
                     reference, all_geometries, current_breaks, visited, result
                 );
@@ -245,12 +268,12 @@ impl TopLevelGeometryName {
             _ => {
                 if let Some(current_breaks) = current_breaks {
                     result.geometries.push(ReferencedGeometry{
-                        geometry: GeometryName::from_geometry_item(geometry),
+                        geometry: GeometryNameReference::from_geometry_item(geometry),
                         dmx_break: current_breaks.to_vec(),
                     });
                 }
 
-                for child in GeometryName::children(geometry) {
+                for child in GeometryNameReference::children(geometry) {
                     Self::visit_geometry(child, all_geometries, current_breaks, visited, result);
                 }
             }
@@ -258,8 +281,8 @@ impl TopLevelGeometryName {
     }
 
     fn visit_reference(
-        reference: &GeometryReference, all_geometries: &[GeometryItem],
-        current_breaks: Option<&[GeometryReferenceDmxBreak]>, visited: &mut Vec<TopLevelGeometryName>,
+        reference: &GeometryReference, all_geometries: &[TopLevelGeometry],
+        current_breaks: Option<&[GeometryReferenceDmxBreak]>, visited: &mut Vec<TopLevelGeometryNameReference>,
         result: &mut ReferencedGeometries
     ) {
 
@@ -282,15 +305,51 @@ impl TopLevelGeometryName {
 
         visited.push(reference.geometry.clone());
 
-        Self::visit_geometry(referenced_geometry, all_geometries, Some(&combined_breaks), visited, result);
+        Self::visit_geometry(&referenced_geometry.geometry, all_geometries, Some(&combined_breaks), visited, result);
 
         visited.pop();
     }
 }
 
+
+#[derive(Debug, Clone, Copy, Default, GdtfVerify)]
+pub enum TopLevelGeometryType {
+    #[default]
+    Unreferenced,
+    DMXMode,
+    GeometryReferenced,
+    DMXModeAndGeometryReferenced,
+}
+
+impl TopLevelGeometryType {
+    pub fn add_dmx(&mut self) {
+        match self {
+            Self::Unreferenced => {
+                *self = Self::DMXMode
+            },
+            Self::GeometryReferenced => {
+                *self = Self::DMXModeAndGeometryReferenced
+            },
+            Self::DMXMode | Self::DMXModeAndGeometryReferenced=> {},
+        }
+    }
+
+    pub fn add_geometry_referenced(&mut self) {
+        match self {
+            Self::Unreferenced => {
+                *self = Self::GeometryReferenced
+            },
+            Self::DMXMode => {
+                *self = Self::DMXModeAndGeometryReferenced
+            },
+            Self::GeometryReferenced | Self::DMXModeAndGeometryReferenced=> {},
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ReferencedGeometry {
-    pub geometry: GeometryName,
+    pub geometry: GeometryNameReference,
     pub dmx_break: Vec<GeometryReferenceDmxBreak>,
 }
 
@@ -334,7 +393,7 @@ impl Display for ReferencedGeometries {
     }
 }
 
-fn combine_breaks(
+pub(crate) fn combine_breaks(
     old: Option<&[GeometryReferenceDmxBreak]>, new: &[GeometryReferenceDmxBreak], warnings: &mut Vec<VerifyWarning>
 ) -> Vec<GeometryReferenceDmxBreak> {
 
@@ -346,7 +405,10 @@ fn combine_breaks(
 
     for new_break in new {
         let Some(old_break) = old.iter().find(|old_break| {
-            old_break.dmx_break == new_break.dmx_break
+            match (&old_break.dmx_break, &new_break.dmx_break) {
+                (SemiUniqueBreak::Overwrite(_), SemiUniqueBreak::Overwrite(_)) => true,
+                _ => old_break.dmx_break == new_break.dmx_break,
+            }
         }) else {
             warnings.push(FallbackUsed(format!(
                 "DMX Break {} with Offset {:?} was ignored, because there was no matching Break in previous Reference",
@@ -430,6 +492,7 @@ impl Named for GeometryItem {
             GeometryItem::Structure(x) => x.name.to_string(),
             GeometryItem::Support(x) => x.name.to_string(),
             GeometryItem::Magnet(x) => x.name.to_string(),
+            GeometryItem::Unknown => String::new(),
         }
     }
 }
@@ -482,6 +545,12 @@ impl<'de, T: Verify> Deserialize<'de> for NodePath<T> {
     }
 }
 
+impl<T: Verify> NodePath<T> {
+    pub(crate) fn new(path: Vec<String>) -> Self {
+        NodePath(path, PhantomData)
+    }
+}
+
 impl<T: Verify> NodePath<T> where FixtureType: ResolveNodePath<T> {
     pub fn get<'a>(
         &self, fixture_type: &'a FixtureType, root_data: <FixtureType as ResolveNodePath<T>>::RootData
@@ -489,6 +558,10 @@ impl<T: Verify> NodePath<T> where FixtureType: ResolveNodePath<T> {
         let path = root_data.prepend_to_path(&self.0);
 
         fixture_type.resolve_path(&path)
+    }
+
+    pub(crate) fn is_resolvable(&self, roots: &mut VerificationRoots) -> bool {
+        matches!(self.get_from_roots(roots), Exists(_))
     }
 
     pub fn get_from_roots<'a>(&self, roots: &'a mut VerificationRoots) -> PathResult<&'a T> {
@@ -500,9 +573,6 @@ impl<T: Verify> NodePath<T> where FixtureType: ResolveNodePath<T> {
         };
 
         let Some(fixture_type) = roots.get_mut_from_type::<FixtureType>() else {
-
-            println!("DILDO");
-
             return InvalidRoot;
         };
 
@@ -552,6 +622,10 @@ pub enum ModeMasterObject<'a> {
 impl<'de> Deserialize<'de> for ModeMasterNodePath {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error> where D: Deserializer<'de> {
         let s = String::deserialize(deserializer)?;
+        if s.trim().is_empty() {
+            return Ok(ModeMasterNodePath::Inactive);
+        }
+
         match s.split('.').count() {
             1 => {
                 let path = NodePath::<DMXChannel>::deserialize(s.into_deserializer())?;
@@ -561,7 +635,9 @@ impl<'de> Deserialize<'de> for ModeMasterNodePath {
                 let path = NodePath::<ChannelFunction>::deserialize(s.into_deserializer())?;
                 Ok(ModeMasterNodePath::ToChannelFunction(path))
             },
-            _ => Ok(ModeMasterNodePath::Inactive)
+            _ => Err(serde::de::Error::custom(format!(
+                "Invalid ModeMaster '{}': Must be a path to a DMXChannel or a ChannelFunction", s
+            )))
         }
     }
 }

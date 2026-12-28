@@ -4,7 +4,6 @@ pub mod defaults;
 pub mod verification;
 mod dmx_verification;
 
-use std::any::Any;
 use std::fmt::{self, Display, Formatter};
 use std::io::Cursor;
 use std::ops::Add;
@@ -15,9 +14,10 @@ use crate::parsing_helpers::DmxValue::{Mirroring, Shifting};
 use arrayvec::ArrayVec;
 use zip::ZipArchive;
 use gdtf_derive::GdtfVerify;
-use crate::parsing_helpers::names_and_references::Name;
+use crate::parsing_helpers::names_and_references::{GeometryNameReference, Named, Name, TopLevelGeometryType};
 use crate::parsing_helpers::resources::{Resource, ResourceType};
 use verification::Verify;
+use crate::gdtf_xml_scheme::geometries::{Geometries, GeometryItem, RawGeometries, TopLevelGeometry};
 
 pub type Uint = u64;
 pub type Int = i64;
@@ -71,11 +71,10 @@ impl <'de> Deserialize<'de> for ColorCie {
             ));
         }
 
-        let x = parts[0].trim().parse().map_err(serde::de::Error::custom)?;
-        let y = parts[1].trim().parse().map_err(serde::de::Error::custom)?;
-        let uppercase_y = parts[2].trim().parse().map_err(serde::de::Error::custom)?;
+        // Some fixtures contain values like "-nan(ind)". The verification decides if the color is needed.
+        let [x, y, yy] = [parts[0], parts[1], parts[2]].map(|part| part.trim().parse().unwrap_or(f64::NAN));
 
-        Ok(ColorCie { x, y, yy: uppercase_y })
+        Ok(ColorCie { x, y, yy })
     }
 }
 
@@ -217,7 +216,7 @@ impl DMXAddress {
         }
     }
     
-    fn from_u32(u: u32) -> DMXAddress {
+    pub fn from_u32(u: u32) -> DMXAddress {
         DMXAddress::Absolute(u)
     }
 }
@@ -227,6 +226,76 @@ impl DMXAddress {
 pub enum DmxValue {
     Mirroring {value: u32, byte_count: u8},
     Shifting {value: u32, byte_count: u8},
+}
+
+impl DmxValue {
+    /// Converts the value to a channel with `target_bytes` bytes.
+    ///
+    /// Mirroring repeats the bytes (255/1 -> 65535), shifting fills up with zeros (255/1s -> 65280). If the channel has
+    /// fewer bytes than the value, only the most significant bytes are kept. The spec doesn't define that case.
+    pub fn to_resolution(&self, target_bytes: u8) -> Result<u32, String> {
+        let (value, byte_count, is_shifting) = self.parts();
+        check_byte_count(byte_count)?;
+        check_byte_count(target_bytes)?;
+
+        if value > max_dmx_value(byte_count) {
+            return Err(format!("DMX value {} does not fit into {} byte(s)", value, byte_count));
+        }
+
+        let all_bytes = value.to_be_bytes();
+        let source = &all_bytes[4 - usize::from(byte_count)..];
+
+        Ok((0..usize::from(target_bytes)).fold(0, |result, i| {
+            let byte = if is_shifting {
+                source.get(i).copied().unwrap_or(0)
+            } else {
+                source[i % source.len()]
+            };
+            (result << 8) | u32::from(byte)
+        }))
+    }
+
+    /// Like `to_resolution`, but returns the last value before the next step: 139/1 -> 35979, because 140/1 -> 35980.
+    /// Used for the end of a range, so that there is no gap to a range that starts with the next step.
+    pub fn to_resolution_end(&self, target_bytes: u8) -> Result<u32, String> {
+        let (value, byte_count, is_shifting) = self.parts();
+        let start = self.to_resolution(target_bytes)?;
+
+        if target_bytes <= byte_count {
+            return Ok(start);
+        }
+        if value == max_dmx_value(byte_count) {
+            return Ok(max_dmx_value(target_bytes));
+        }
+
+        let next_step = if is_shifting {
+            Shifting { value: value + 1, byte_count }
+        } else {
+            Mirroring { value: value + 1, byte_count }
+        };
+        Ok(next_step.to_resolution(target_bytes)? - 1)
+    }
+
+    /// Value, byte count and whether it is shifting
+    fn parts(&self) -> (u32, u8, bool) {
+        match *self {
+            Mirroring { value, byte_count } => (value, byte_count, false),
+            Shifting { value, byte_count } => (value, byte_count, true),
+        }
+    }
+}
+
+fn check_byte_count(byte_count: u8) -> Result<(), String> {
+    if (1..=4).contains(&byte_count) {
+        Ok(())
+    } else {
+        Err(format!("DMX value must have 1 to 4 bytes, got {}", byte_count))
+    }
+}
+
+/// Highest value of a channel with `byte_count` (1 to 4) bytes
+pub(crate) fn max_dmx_value(byte_count: u8) -> u32 {
+    u32::MAX >> (8 * (4 - u32::from(byte_count)))
 }
 
 impl std::str::FromStr for DmxValue {
@@ -637,7 +706,7 @@ impl SemiUniqueBreak {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct DMXOffset(ArrayVec<u32, 4>);
 
 impl<'de> Deserialize<'de> for DMXOffset {
@@ -646,6 +715,10 @@ impl<'de> Deserialize<'de> for DMXOffset {
 
         if s.eq_ignore_ascii_case("none") || s.is_empty() {
             return Ok(DMXOffset(ArrayVec::new()));
+        }
+
+        if s.split(',').count() > 4 {
+            return Err(serde::de::Error::custom(format!("A DMX channel can have at most 4 offsets, got: {}", s)));
         }
 
         let offsets: Result<ArrayVec<u32, 4>, D::Error> = s
@@ -778,4 +851,101 @@ fn is_invalid_but_gdtf_name_we_allow_it(c: char) -> bool {
         c,
         '[' | ']' | '.' | ',' | '&' | '!'
     )
+}
+
+impl From<RawGeometries> for Geometries {
+    fn from(mut raw: RawGeometries) -> Self {
+        let mut unknown_geometries = Vec::new();
+        remove_unknown_geometries(&mut raw.geometries, "Geometries", &mut unknown_geometries);
+
+        Self {
+            unknown_geometries,
+            geometries: raw
+                .geometries
+                .into_iter()
+                .map(|geometry| TopLevelGeometry {
+                    geometry,
+                    top_level_type: TopLevelGeometryType::default(),
+                })
+                .collect(),
+        }
+    }
+}
+
+/// Removes all unknown geometries, including nested ones, and adds a description of each to `removed`
+fn remove_unknown_geometries(geometries: &mut Vec<GeometryItem>, parent: &str, removed: &mut Vec<String>) {
+    let mut position = 0;
+    geometries.retain(|geometry| {
+        position += 1;
+        let is_unknown = matches!(geometry, GeometryItem::Unknown);
+        if is_unknown {
+            removed.push(format!("number {} in '{}'", position, parent));
+        }
+        !is_unknown
+    });
+
+    for geometry in geometries {
+        let name = geometry.name();
+        if let Some(children) = GeometryNameReference::children_mut(geometry) {
+            remove_unknown_geometries(children, &name, removed);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn convert(value: &str, target_bytes: u8) -> Result<u32, String> {
+        value.parse::<DmxValue>().unwrap().to_resolution(target_bytes)
+    }
+
+    #[test]
+    fn dmx_value_keeps_value_in_same_resolution() {
+        assert_eq!(convert("140/1", 1), Ok(140));
+        assert_eq!(convert("32896/2", 2), Ok(32896));
+        assert_eq!(convert("4294967295/4", 4), Ok(u32::MAX));
+    }
+
+    #[test]
+    fn dmx_value_is_mirrored_or_shifted_up() {
+        // Both examples are from table 1 of the spec
+        assert_eq!(convert("255/1", 2), Ok(65535));
+        assert_eq!(convert("255/1s", 2), Ok(65280));
+
+        assert_eq!(convert("128/1", 2), Ok(32896));
+        assert_eq!(convert("4660/2", 3), Ok(0x123412));
+        assert_eq!(convert("4660/2s", 3), Ok(0x123400));
+        assert_eq!(convert("255/1", 4), Ok(u32::MAX));
+    }
+
+    #[test]
+    fn dmx_value_keeps_most_significant_bytes_down() {
+        assert_eq!(convert("35980/2", 1), Ok(140));
+        assert_eq!(convert("35980/2s", 1), Ok(140));
+    }
+
+    #[test]
+    fn dmx_value_ends_before_the_next_step() {
+        let end = |value: &str, target_bytes: u8| value.parse::<DmxValue>().unwrap().to_resolution_end(target_bytes);
+
+        assert_eq!(end("139/1", 2), Ok(convert("140/1", 2).unwrap() - 1));
+        assert_eq!(end("139/1s", 2), Ok(convert("140/1s", 2).unwrap() - 1));
+        assert_eq!(end("255/1", 4), Ok(u32::MAX));
+        assert_eq!(end("255/1s", 2), Ok(65535));
+
+        // Nothing to round
+        assert_eq!(end("139/1", 1), Ok(139));
+        assert_eq!(end("35723/2", 1), Ok(139));
+        assert!(end("300/1", 2).is_err());
+    }
+
+    #[test]
+    fn dmx_value_rejects_invalid_values() {
+        assert!(convert("300/1", 1).is_err());
+        assert!(convert("300/1", 2).is_err());
+        assert!(convert("0/0", 1).is_err());
+        assert!(convert("0/5", 1).is_err());
+        assert!(convert("0/1", 0).is_err());
+    }
 }

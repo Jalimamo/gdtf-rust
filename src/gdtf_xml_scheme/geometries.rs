@@ -10,19 +10,30 @@ use crate::parsing_helpers::defaults::{
     default_color_temperature, default_luminous_flux, default_power_consumption, default_beam_radius, default_position,
     default_color_rendering_index
 };
-use crate::parsing_helpers::names_and_references::{
-    Name, GeometryName, ModelName, OptionalNodePath, TopLevelGeometryName
-};
+use crate::parsing_helpers::names_and_references::{Name, GeometryNameReference, OptionalModelReference, OptionalNodePath, TopLevelGeometryNameReference, TopLevelGeometryType};
 use crate::parsing_helpers::resources::{Resource, TextureFile};
 use crate::parsing_helpers::verification::{InitAtVerification, Verify, VerifySelf};
 use crate::gdtf_xml_scheme::physical_descriptions::Emitter;
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
+#[serde(from = "RawGeometries")]
 #[verify(verify_self = after_all)]
 pub struct Geometries {
+    pub geometries: Vec<TopLevelGeometry>,
+    /// Descriptions of all unknown geometries that were skipped while parsing. The verification warns about them.
+    pub unknown_geometries: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RawGeometries {
     #[serde(rename = "$value", default)]
     pub geometries: Vec<GeometryItem>
+}
+
+#[derive(Debug, Clone, GdtfVerify)]
+pub struct TopLevelGeometry {
+    pub geometry: GeometryItem,
+    pub top_level_type: TopLevelGeometryType,
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
@@ -46,15 +57,17 @@ pub enum GeometryItem {
     Structure(StructureGeometry),
     Support(SupportGeometry),
     Magnet(MagnetGeometry),
+    /// Only exists while parsing, `Geometries` never contains it
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 pub struct GeneralGeometry {
     #[serde(rename = "@Name")]
     pub name: Name,
     #[serde(rename = "@Model", default)]
-    pub model: Option<ModelName>,
+    pub model: OptionalModelReference,
     #[serde(rename = "@Position", default = "default_position")]
     pub position: Matrix,
 
@@ -63,12 +76,11 @@ pub struct GeneralGeometry {
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 pub struct AxisGeometry {
     #[serde(rename = "@Name")]
     pub name: Name,
     #[serde(rename = "@Model")]
-    pub model: Option<ModelName>,
+    pub model: OptionalModelReference,
     #[serde(rename = "@Position", default = "default_position")]
     pub position: Matrix,
 
@@ -77,12 +89,11 @@ pub struct AxisGeometry {
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 pub struct FilterBeamGeometry {
     #[serde(rename = "@Name")]
     pub name: Name,
     #[serde(rename = "@Model", default)]
-    pub model: Option<ModelName>,
+    pub model: OptionalModelReference,
     #[serde(rename = "@Position", default = "default_position")]
     pub position: Matrix,
 
@@ -91,12 +102,11 @@ pub struct FilterBeamGeometry {
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 pub struct FilterColorGeometry {
     #[serde(rename = "@Name")]
     pub name: Name,
     #[serde(rename = "@Model", default)]
-    pub model: Option<ModelName>,
+    pub model: OptionalModelReference,
     #[serde(rename = "@Position", default = "default_position")]
     pub position: Matrix,
 
@@ -105,12 +115,11 @@ pub struct FilterColorGeometry {
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 pub struct FilterGoboGeometry {
     #[serde(rename = "@Name")]
     pub name: Name,
     #[serde(rename = "@Model", default)]
-    pub model: Option<ModelName>,
+    pub model: OptionalModelReference,
     #[serde(rename = "@Position", default = "default_position")]
     pub position: Matrix,
 
@@ -119,12 +128,11 @@ pub struct FilterGoboGeometry {
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 pub struct FilterShaperGeometry {
     #[serde(rename = "@Name")]
     pub name: Name,
     #[serde(rename = "@Model", default)]
-    pub model: Option<ModelName>,
+    pub model: OptionalModelReference,
     #[serde(rename = "@Position", default = "default_position")]
     pub position: Matrix,
 
@@ -133,13 +141,12 @@ pub struct FilterShaperGeometry {
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 #[verify(verify_self)]
 pub struct BeamGeometry {
     #[serde(rename = "@Name")]
     pub name: Name,
     #[serde(rename = "@Model")]
-    pub model: Option<ModelName>,
+    pub model: OptionalModelReference,
     #[serde(rename = "@Position", default = "default_position")]
     pub position: Matrix,
 
@@ -173,12 +180,11 @@ pub struct BeamGeometry {
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 pub struct MediaServerLayerGeometry {
     #[serde(rename = "@Name")]
     pub name: Name,
     #[serde(rename = "@Model", default)]
-    pub model: Option<ModelName>,
+    pub model: OptionalModelReference,
     #[serde(rename = "@Position", default = "default_position")]
     pub position: Matrix,
 
@@ -187,12 +193,11 @@ pub struct MediaServerLayerGeometry {
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 pub struct MediaServerCameraGeometry {
     #[serde(rename = "@Name")]
     pub name: Name,
     #[serde(rename = "@Model", default)]
-    pub model: Option<ModelName>,
+    pub model: OptionalModelReference,
     #[serde(rename = "@Position", default = "default_position")]
     pub position: Matrix,
 
@@ -201,12 +206,11 @@ pub struct MediaServerCameraGeometry {
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 pub struct MediaServerMasterGeometry {
     #[serde(rename = "@Name")]
     pub name: Name,
     #[serde(rename = "@Model", default)]
-    pub model: Option<ModelName>,
+    pub model: OptionalModelReference,
     #[serde(rename = "@Position", default = "default_position")]
     pub position: Matrix,
 
@@ -215,12 +219,11 @@ pub struct MediaServerMasterGeometry {
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 pub struct DisplayGeometry {
     #[serde(rename = "@Name")]
     pub name: Name,
     #[serde(rename = "@Model", default)]
-    pub model: Option<ModelName>,
+    pub model: OptionalModelReference,
     #[serde(rename = "@Position", default = "default_position")]
     pub position: Matrix,
 
@@ -233,13 +236,12 @@ pub struct DisplayGeometry {
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 #[verify(verify_self)]
 pub struct LaserGeometry {
     #[serde(rename = "@Name")]
     pub name: Name,
     #[serde(rename = "@Model", default)]
-    pub model: Option<ModelName>,
+    pub model: OptionalModelReference,
     #[serde(rename = "@Position", default = "default_position" )]
     pub position: Matrix,
 
@@ -248,45 +250,36 @@ pub struct LaserGeometry {
     #[serde(rename = "@Color")]
     pub color: InitAtVerification<Float>,
     //Deviation Some fixtures think they don't need output_strength
-    #[serde(rename = "OutputStrength", default)]
+    #[serde(rename = "@OutputStrength", default)]
     pub output_strength: Option<Float>,
-    #[serde(rename = "Emitter", default)]
+    #[serde(rename = "@Emitter", default)]
     pub emitter: OptionalNodePath<Emitter>,
-    #[serde(rename = "BeamDiameter")]
+    #[serde(rename = "@BeamDiameter")]
     pub beam_diameter: Float,
-    #[serde(rename = "BeamDivergenceMin")]
+    #[serde(rename = "@BeamDivergenceMin")]
     pub beam_divergence_min: Float,
-    #[serde(rename = "BeamDivergenceMax")]
+    #[serde(rename = "@BeamDivergenceMax")]
     pub beam_divergence_max: Float,
-    #[serde(rename = "ScanAnglePan")]
+    #[serde(rename = "@ScanAnglePan")]
     pub scan_angle_pan: Float,
-    #[serde(rename = "ScanAngleTilt")]
+    #[serde(rename = "@ScanAngleTilt")]
     pub scan_angle_tilt: Float,
-    #[serde(rename = "ScanSpeed")]
+    #[serde(rename = "@ScanSpeed")]
     pub scan_speed: Float,
 
+    #[serde(rename = "Protocol", default)]
+    pub protocols: Vec<ProtocolNode>,
     #[serde(rename = "$value", default)]
-    pub children: Vec<LaserChildren>,
+    pub children: Vec<GeometryItem>,
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(rename_all = "PascalCase")]
-pub enum LaserChildren {
-    Protocol(ProtocolNode),
-
-    #[serde(untagged)]
-    Geometry(GeometryItem)
-}
-
-#[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 pub struct ProtocolNode {
     #[serde(rename = "@Name")]
     pub name: String,
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 #[verify(verify_self)]
 pub struct GeometryReference {
     #[serde(rename = "@Name")]
@@ -294,16 +287,15 @@ pub struct GeometryReference {
     #[serde(rename = "@Position", default = "default_position")]
     pub position: Matrix,
     #[serde(rename = "@Geometry")]
-    pub geometry: TopLevelGeometryName,
+    pub geometry: TopLevelGeometryNameReference,
     #[serde(rename = "@Model", default)]
-    pub model: Option<ModelName>,
+    pub model: OptionalModelReference,
 
     #[serde(rename = "Break", default)]
     pub dmx_break: Vec<GeometryReferenceDmxBreak>,
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 pub struct GeometryReferenceDmxBreak {
     #[serde(rename = "@DMXOffset")]
     pub dmx_offset: DMXAddress,
@@ -317,12 +309,12 @@ pub struct WiringObjectGeometry {
     #[serde(rename = "@Name")]
     pub name: Name,
     #[serde(rename = "@Model", default)]
-    pub model: Option<ModelName>,
+    pub model: OptionalModelReference,
     #[serde(rename = "@Position", default = "default_position")]
     pub position: Matrix,
 
     //Should only be use when component_type is not Fuse
-    #[serde(rename = "ConnectorType")]
+    #[serde(rename = "@ConnectorType")]
     pub connector_type: Option<Name>,
 
     #[serde(rename = "@ComponentType")]
@@ -343,7 +335,7 @@ pub struct WiringObjectGeometry {
     pub(crate) cos_phi: InitAtVerification<Float>,
 
     //Should only be use when component_type is PowerSource
-    #[serde(rename = "@MaxPayload", default)]
+    #[serde(rename = "@MaxPayLoad", default)]
     pub(crate) max_payload: InitAtVerification<Float>,
     #[serde(rename = "@Voltage", default)]
     pub(crate) voltage: InitAtVerification<Float>,
@@ -366,24 +358,16 @@ pub struct WiringObjectGeometry {
     #[serde(rename = "@WireGroup")]
     pub wire_group: String,
 
+    #[serde(rename = "PinPatch", default)]
+    pub pin_patches: Vec<PinPatchNode>,
     #[serde(rename = "$value", default)]
-    pub children: Vec<WiringObjectChild>,
+    pub children: Vec<GeometryItem>,
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(rename_all = "PascalCase")]
-pub enum WiringObjectChild {
-    PinPatch(PinPatchNode),
-
-    #[serde(untagged)]
-    Geometry(GeometryItem)
-}
-
-#[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 pub struct PinPatchNode {
     #[serde(rename = "@ToWiringObject")]
-    pub to_wiring_object: GeometryName,
+    pub to_wiring_object: GeometryNameReference,
     #[serde(rename = "@FromPin")]
     pub(crate) from_pin: Int,
     #[serde(rename = "@ToPin")]
@@ -391,13 +375,12 @@ pub struct PinPatchNode {
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 #[verify(verify_self)]
 pub struct InventoryGeometry {
     #[serde(rename = "@Name")]
     pub name: Name,
     #[serde(rename = "@Model", default)]
-    pub model: Option<ModelName>,
+    pub model: OptionalModelReference,
     #[serde(rename = "@Position", default = "default_position")]
     pub position: Matrix,
 
@@ -409,20 +392,20 @@ pub struct InventoryGeometry {
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
+#[verify(verify_self)]
 pub struct StructureGeometry {
     #[serde(rename = "@Name")]
     pub name: Name,
     #[serde(rename = "@Model", default)]
-    pub model: Option<ModelName>,
+    pub model: OptionalModelReference,
     #[serde(rename = "@Position", default = "default_position")]
     pub position: Matrix,
 
     #[serde(rename = "@LinkedGeometry")]
-    pub linked_geometry: GeometryName,
+    pub linked_geometry: GeometryNameReference,
     #[serde(rename = "@StructureType")]
     pub structure_type: StructureType,
-    #[serde(rename = "@CrossSectionType ")]
+    #[serde(rename = "@CrossSectionType")]
     pub cross_section_type: StructureCrossSectionType,
 
     // Only use when cross_section_type is truss
@@ -440,13 +423,12 @@ pub struct StructureGeometry {
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 #[verify(verify_self)]
 pub struct SupportGeometry {
     #[serde(rename = "@Name")]
     pub name: Name,
     #[serde(rename = "@Model", default)]
-    pub model: Option<ModelName>,
+    pub model: OptionalModelReference,
     #[serde(rename = "@Position", default = "default_position")]
     pub position: Matrix,
 
@@ -487,12 +469,11 @@ pub struct SupportGeometry {
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 pub struct MagnetGeometry {
     #[serde(rename = "@Name")]
     pub name: Name,
     #[serde(rename = "@Model", default)]
-    pub model: Option<ModelName>,
+    pub model: OptionalModelReference,
     #[serde(rename = "@Position", default = "default_position")]
     pub position: Matrix,
 

@@ -4,6 +4,7 @@ pub mod dmx_modes; pub mod revisions; pub mod fixture_type_presets; pub mod supp
 use zip::ZipArchive;
 use std::io::Cursor;
 use crate::parsing_helpers::*;
+use quick_xml::DeError;
 use serde::Deserialize;
 use gdtf_derive::GdtfVerify;
 use crate::gdtf_xml_scheme::attribute_definitions::AttributeDefinitions;
@@ -12,25 +13,47 @@ use crate::gdtf_xml_scheme::fixture_type_presets::FTPresets;
 use crate::gdtf_xml_scheme::geometries::Geometries;
 use crate::gdtf_xml_scheme::models::Models;
 use crate::gdtf_xml_scheme::physical_descriptions::PhysicalDescriptions;
-use crate::gdtf_xml_scheme::revisions::Revisions;
+use crate::gdtf_xml_scheme::revisions::{merge_revisions, Revisions};
 use crate::gdtf_xml_scheme::supported_protocols::Protocols;
 use crate::gdtf_xml_scheme::wheels::Wheels;
 use crate::parsing_helpers::resources::{Resource, RootPNG};
-use crate::parsing_helpers::verification::Verify;
+use crate::parsing_helpers::verification::{Verify, VerifySelf};
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
 #[serde(rename = "GDTF")]
-#[serde(deny_unknown_fields)]
+#[verify(verify_self)]
 pub struct Gdtf {
     #[serde(rename = "@DataVersion")]
     pub data_version: DataVersion,
     #[serde(rename = "FixtureType")]
     pub fixture_type: FixtureType,
+
+    /// Paths of everything in the XML that we don't know. Filled by `from_xml`, the verification warns about them.
+    #[serde(skip)]
+    pub unknown_fields: Vec<String>,
+}
+
+impl Gdtf {
+    /// Parses the content of a description.xml. Unknown fields are collected instead of causing an error.
+    pub fn from_xml(xml: &str) -> Result<Self, serde_path_to_error::Error<DeError>> {
+        let mut xml_deserializer = quick_xml::de::Deserializer::from_str(xml);
+        let mut track = serde_path_to_error::Track::new();
+        let deserializer = serde_path_to_error::Deserializer::new(&mut xml_deserializer, &mut track);
+
+        let mut unknown_fields = Vec::new();
+        let result: Result<Self, DeError> = serde_ignored::deserialize(deserializer, |path| {
+            unknown_fields.push(path.to_string());
+        });
+
+        match result {
+            Ok(gdtf) => Ok(Self { unknown_fields, ..gdtf }),
+            Err(error) => Err(serde_path_to_error::Error::new(track.path(), error)),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[verify(push_to_roots = update)]
-// #[serde(deny_unknown_fields)]
+#[verify(verify_self, push_to_roots = update)]
 pub struct FixtureType {
     #[serde(rename = "@Name")]
     pub name: String,
@@ -85,7 +108,7 @@ pub struct FixtureType {
     #[serde(rename = "DMXModes")]
     pub dmx_modes: DMXModes,
 
-    #[serde(rename = "Revisions", default)]
+    #[serde(rename = "Revisions", default, deserialize_with = "merge_revisions")]
     pub revisions: Option<Revisions>,
 
     #[serde(rename = "FTPresets", default)]
