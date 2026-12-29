@@ -23,7 +23,7 @@ use std::ops::RangeInclusive;
 use zip::ZipArchive;
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[verify(uniqueness = modes)]
+#[verify(verify_self, uniqueness = modes)]
 pub struct DMXModes {
     #[serde(rename = "DMXMode", default)]
     pub modes: Vec<DMXMode>
@@ -49,7 +49,7 @@ pub struct DMXMode {
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[verify(uniqueness = dmx_channels)]
+#[verify(verify_self)]
 pub struct DMXChannels {
     //Deviation: FUCK ACME FUCK ACME FUCK ACME FUCK ACME!!!!!
     #[serde(rename = "DMXChannel", default)]

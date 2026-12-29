@@ -3,6 +3,7 @@ pub mod dmx_modes; pub mod revisions; pub mod fixture_type_presets; pub mod supp
 
 use zip::ZipArchive;
 use std::io::Cursor;
+use bytes::Bytes;
 use crate::parsing_helpers::*;
 use quick_xml::DeError;
 use serde::Deserialize;
@@ -16,6 +17,7 @@ use crate::gdtf_xml_scheme::physical_descriptions::PhysicalDescriptions;
 use crate::gdtf_xml_scheme::revisions::{merge_revisions, Revisions};
 use crate::gdtf_xml_scheme::supported_protocols::Protocols;
 use crate::gdtf_xml_scheme::wheels::Wheels;
+use crate::parsing_helpers::archive::{ArchiveError, Description};
 use crate::parsing_helpers::resources::{Resource, RootPNG};
 use crate::parsing_helpers::verification::{Verify, VerifySelf};
 
@@ -31,9 +33,21 @@ pub struct Gdtf {
     /// Paths of everything in the XML that we don't know. Filled by `from_xml`, the verification warns about them.
     #[serde(skip)]
     pub unknown_fields: Vec<String>,
+
+    /// Whether the checksum of the description.xml is wrong. Filled by `from_archive`, the verification warns about it.
+    #[serde(skip)]
+    pub has_wrong_checksum: bool,
 }
 
 impl Gdtf {
+    /// Reads and parses the description.xml of a GDTF file, but doesn't verify it
+    pub fn from_archive(archive: &mut ZipArchive<Cursor<Bytes>>) -> Result<Self, ArchiveError> {
+        let Description { xml, has_wrong_checksum } = Description::read(archive)?;
+        let gdtf = Self::from_xml(&xml).map_err(ArchiveError::InvalidXml)?;
+
+        Ok(Self { has_wrong_checksum, ..gdtf })
+    }
+
     /// Parses the content of a description.xml. Unknown fields are collected instead of causing an error.
     pub fn from_xml(xml: &str) -> Result<Self, serde_path_to_error::Error<DeError>> {
         let mut xml_deserializer = quick_xml::de::Deserializer::from_str(xml);

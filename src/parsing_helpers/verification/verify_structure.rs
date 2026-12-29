@@ -1,10 +1,10 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::RangeInclusive;
 use crate::gdtf_xml_scheme::{
     FixtureType, Gdtf,
-    attribute_definitions::Attribute,
+    attribute_definitions::{Attribute, Attributes},
     dmx_modes::{
-        ChannelFunction, ChannelSet, DMXChannel, DMXMode, DMXRelations, LogicalChannel
+        ChannelFunction, ChannelSet, DMXChannel, DMXChannels, DMXMode, DMXModes, DMXRelations, LogicalChannel
     },
     geometries::{
         BeamGeometry, Geometries, GeometryItem, GeometryReference, InventoryGeometry, LaserGeometry, PinPatchNode,
@@ -41,21 +41,33 @@ use crate::parsing_helpers::{
 
 impl VerifySelf for Gdtf {
     fn verify_self(&mut self, _roots: &mut VerificationRoots) -> Result<Vec<VerifyWarning>, String> {
-        Ok(self.unknown_fields.iter()
+        let mut warnings: Vec<_> = self.unknown_fields.iter()
             .map(|field| IgnoredExcessInformation(format!("Unknown field '{}' will be ignored", field)))
-            .collect())
+            .collect();
+
+        if self.has_wrong_checksum {
+            warnings.push(ConstraintIgnored(
+                "The description.xml has a wrong checksum in the GDTF archive. It will be used anyway.".into()
+            ));
+        }
+
+        Ok(warnings)
     }
 }
 
 impl VerifySelf for Revisions {
     fn verify_self(&mut self, _roots: &mut VerificationRoots) -> Result<Vec<VerifyWarning>, String> {
-        if self.merged_nodes == 0 {
-            return Ok(Vec::new());
+        let mut warnings: Vec<VerifyWarning> = self.discarded.iter()
+            .map(|problem| InvalidInformationDiscarded(format!("{}. The revision will be removed.", problem)))
+            .collect();
+
+        if self.merged_nodes > 0 {
+            warnings.push(ValueCorrected(format!(
+                "There are {} Revisions nodes, but only one is allowed. They were merged.", self.merged_nodes + 1
+            )));
         }
 
-        Ok(vec![ValueCorrected(format!(
-            "There are {} Revisions nodes, but only one is allowed. They were merged.", self.merged_nodes + 1
-        ))])
+        Ok(warnings)
     }
 }
 
@@ -121,18 +133,53 @@ fn free_name(name: &Name, used_names: &HashSet<String>) -> Name {
         .expect("A valid name with a number is still valid")
 }
 
-impl VerifySelf for Attribute {
-    /// The color of an attribute is optional and only used for display, so an invalid one is not worth an error
+impl VerifySelf for Attributes {
+    /// References always find the first attribute with a name, so the others were never used
     fn verify_self(&mut self, _roots: &mut VerificationRoots) -> Result<Vec<VerifyWarning>, String> {
-        let Some(problem) = self.color.as_ref().and_then(ColorCie::find_problem) else {
-            return Ok(Vec::new());
-        };
+        let mut first_attributes = HashMap::new();
+        let mut warnings = Vec::new();
 
+        self.attributes.retain(|attribute| {
+            // The debug text contains all fields, so it is the same for identical attributes
+            let content = format!("{:?}", attribute);
+            let Some(first_content) = first_attributes.get(&attribute.name) else {
+                first_attributes.insert(attribute.name.clone(), content);
+                return true;
+            };
+
+            let difference = if *first_content == content { "identical" } else { "DIFFERENT" };
+            warnings.push(InvalidInformationDiscarded(format!(
+                "Attribute name '{}' is not unique. The later, {} attribute will be removed.", attribute.name, difference
+            )));
+            false
+        });
+
+        Ok(warnings)
+    }
+}
+
+impl VerifySelf for Attribute {
+    fn verify_self(&mut self, _roots: &mut VerificationRoots) -> Result<Vec<VerifyWarning>, String> {
+        let mut warnings = Vec::new();
+        warnings.extend(self.remove_invalid_color());
+
+        if self.feature.0.is_none() {
+            warnings.push(ConstraintIgnored(format!("Attribute '{}' has no Feature, but it is required.", self.name)));
+        }
+
+        Ok(warnings)
+    }
+}
+
+impl Attribute {
+    /// The color of an attribute is optional and only used for display, so an invalid one is not worth an error
+    fn remove_invalid_color(&mut self) -> Option<VerifyWarning> {
+        let problem = self.color.as_ref()?.find_problem()?;
         self.color = None;
 
-        Ok(vec![InvalidInformationDiscarded(format!(
+        Some(InvalidInformationDiscarded(format!(
             "Attribute '{}' has an invalid Color, which will be removed. {}", self.name, problem
-        ))])
+        )))
     }
 }
 
@@ -243,6 +290,7 @@ impl VerifySelf for Filter {
 impl VerifySelf for PhysicalDescriptions {
     fn verify_self(&mut self, _roots: &mut VerificationRoots) -> Result<Vec<VerifyWarning>, String> {
         let mut seen_names = HashSet::new();
+        let mut warnings = Vec::new();
 
         if let Some(main_color_space) = &self.color_space {
             seen_names.insert(main_color_space.name.as_str());
@@ -250,7 +298,13 @@ impl VerifySelf for PhysicalDescriptions {
 
         if let Some(additional) = &self.additional_color_spaces {
             for cs in &additional.color_spaces {
-                if !seen_names.insert(cs.name.as_str()) {
+                if seen_names.insert(cs.name.as_str()) {
+                    continue;
+                }
+
+                if cs.name.as_str().is_empty() {
+                    warnings.push(ConstraintIgnored("There is more than one ColorSpace without a name.".into()));
+                } else {
                     return Err(format!(
                         "Duplicate ColorSpace name '{}' detected. Names must be unique across the default ColorSpace \
                          and AdditionalColorSpaces.", cs.name
@@ -259,8 +313,7 @@ impl VerifySelf for PhysicalDescriptions {
             }
         }
 
-
-        Ok(Vec::new())
+        Ok(warnings)
     }
 }
 
@@ -832,10 +885,18 @@ impl VerifySelf for InventoryGeometry {
 
 impl VerifySelf for StructureGeometry {
     fn verify_self(&mut self, _roots: &mut VerificationRoots) -> Result<Vec<VerifyWarning>, String> {
-        Ok(match self.cross_section_type {
+        let mut warnings = match self.cross_section_type {
             StructureCrossSectionType::Tube => self.verify_tube(),
             StructureCrossSectionType::TrussFramework => self.verify_truss_framework(),
-        })
+        };
+
+        if self.linked_geometry.is_none() {
+            warnings.push(ConstraintIgnored(format!(
+                "Structure '{}' has no LinkedGeometry, but it is required.", self.name
+            )));
+        }
+
+        Ok(warnings)
     }
 }
 
@@ -953,6 +1014,13 @@ impl VerifySelf for GeometryReference {
     }
 }
 
+impl VerifySelf for DMXModes {
+    /// Has to happen before the modes are verified, because they are cloned for looking up their ModeMasters
+    fn verify_self(&mut self, _roots: &mut VerificationRoots) -> Result<Vec<VerifyWarning>, String> {
+        Ok(self.modes.iter_mut().flat_map(DMXMode::remove_fulfilled_mode_masters).collect())
+    }
+}
+
 impl VerifySelf for DMXMode {
     fn verify_self(&mut self, roots: &mut VerificationRoots) -> Result<Vec<VerifyWarning>, String> {
         let mut warnings = Vec::new();
@@ -1020,6 +1088,49 @@ impl VerifySelf for RDMSoftwareVersionID {
     }
 }
 
+impl VerifySelf for DMXChannels {
+    /// Only channels without a function can have the same name. References to it always find the first one.
+    fn verify_self(&mut self, _roots: &mut VerificationRoots) -> Result<Vec<VerifyWarning>, String> {
+        let mut seen = HashSet::new();
+        let mut shared_names = BTreeSet::new();
+
+        for channel in &self.dmx_channels {
+            let name = channel.name();
+            if seen.insert(name.clone()) {
+                continue;
+            }
+            if !channel.is_placeholder() {
+                return Err(format!("DMXChannel name '{}' is not unique within DMXChannels", name));
+            }
+            shared_names.insert(name);
+        }
+
+        self.verify_masters_are_unique(&shared_names)?;
+
+        Ok(shared_names.into_iter()
+            .map(|name| ConstraintIgnored(format!("DMXChannel name '{}' is not unique, but has no function.", name)))
+            .collect())
+    }
+}
+
+impl DMXChannels {
+    /// It would be unclear which of the channels has to have the value
+    fn verify_masters_are_unique(&self, shared_names: &BTreeSet<String>) -> Result<(), String> {
+        let ambiguous = self.dmx_channels.iter()
+            .flat_map(|channel| &channel.logical_channels)
+            .flat_map(|logical_channel| &logical_channel.channel_functions)
+            .find(|function| function.mode_master.channel_name().is_some_and(|name| shared_names.contains(name)));
+
+        match ambiguous {
+            Some(function) => Err(format!(
+                "ModeMaster '{}' of ChannelFunction '{}' is ambiguous, because there is more than one DMXChannel with \
+                 this name", function.mode_master.path_string(), function.name
+            )),
+            None => Ok(()),
+        }
+    }
+}
+
 impl VerifySelf for DMXChannel {
     fn verify_self(&mut self, roots: &mut VerificationRoots) -> Result<Vec<VerifyWarning>, String> {
         let Some(mode) = roots.get_mut_from_type::<DMXMode>() else {
@@ -1027,6 +1138,7 @@ impl VerifySelf for DMXChannel {
         };
 
         let mut warnings = Vec::new();
+        warnings.extend(self.find_missing_logical_channel());
         warnings.extend(self.find_deprecated_default());
         warnings.extend(self.distribute_default(mode)?);
         warnings.extend(self.verify_initial_function());
@@ -1036,6 +1148,18 @@ impl VerifySelf for DMXChannel {
 }
 
 impl DMXChannel {
+    /// Whether the channel does nothing and only occupies its DMX offsets
+    fn is_placeholder(&self) -> bool {
+        self.logical_channels.first()
+            .is_none_or(|logical_channel| ["NoFeature", "Dummy"].contains(&logical_channel.name().as_str()))
+    }
+
+    fn find_missing_logical_channel(&self) -> Option<VerifyWarning> {
+        self.logical_channels.is_empty().then(|| ConstraintIgnored(format!(
+            "DMXChannel '{}' has no LogicalChannel, but needs at least 1. It will do nothing.", self.name()
+        )))
+    }
+
     fn find_deprecated_default(&self) -> Option<VerifyWarning> {
         self.default.as_ref().map(|_| ConstraintIgnored(format!(
             "DMXChannel '{}' has a Default. This is only valid in GDTF 1.0, in later versions every ChannelFunction has \
@@ -1339,10 +1463,9 @@ impl ChannelSet {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gdtf_xml_scheme::attribute_definitions::{AttributeDefinitions, Attributes, FeatureGroups};
-    use crate::gdtf_xml_scheme::dmx_modes::{DMXChannel, DMXChannels, DMXModes};
+    use crate::gdtf_xml_scheme::attribute_definitions::{AttributeDefinitions, FeatureGroups};
     use crate::gdtf_xml_scheme::geometries::{GeneralGeometry, GeometryReference, GeometryReferenceDmxBreak};
-    use crate::parsing_helpers::{DMXAddress, DMXOffset, SemiUniqueBreak};
+    use crate::parsing_helpers::{DMXAddress, DMXOffset, SemiUniqueBreak, Uint};
     use crate::parsing_helpers::defaults::{default_highlight_value, default_position};
     use crate::parsing_helpers::names_and_references::{combine_breaks, OptionalModelReference, TopLevelGeometryType};
     use crate::parsing_helpers::dmx_verification::tests::verify_gdtf;
@@ -1863,6 +1986,79 @@ mod tests {
         assert!(matches!(verify_attribute_color("-0.1,0.3290,100.0"), (None, 1)));
         assert!(matches!(verify_attribute_color("-nan(ind),-nan(ind),-nan(ind)"), (None, 1)));
         assert!(matches!(verify_attribute_color("0.3127,0.3290,-nan(ind)"), (None, 1)));
+    }
+
+    #[test]
+    fn duplicate_attributes_are_removed() {
+        let attribute = |name: &str, pretty: &str| format!(r#"<Attribute Name="{name}" Pretty="{pretty}" Feature="G.F"/>"#);
+        let xml = attribute("A", "1") + &attribute("B", "1") + &attribute("A", "1") + &attribute("B", "2");
+        let mut attributes: Attributes = quick_xml::de::from_str(&format!("<Attributes>{xml}</Attributes>")).unwrap();
+
+        let warnings = attributes.verify_self(&mut VerificationRoots::new()).unwrap();
+        let remaining: Vec<_> = attributes.attributes.iter().map(|a| (a.name.as_str(), a.pretty.as_str())).collect();
+        assert_eq!(remaining, [("A", "1"), ("B", "1")]);
+        assert_eq!(warnings.len(), 2);
+        assert!(warnings[0].to_string().contains("identical") && warnings[1].to_string().contains("DIFFERENT"));
+    }
+
+    #[test]
+    fn missing_feature_causes_a_warning() {
+        let mut attribute: Attribute = quick_xml::de::from_str(r#"<Attribute Name="A" Pretty="A"/>"#).unwrap();
+        let warnings = attribute.verify_self(&mut VerificationRoots::new()).unwrap();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].to_string().contains("has no Feature"));
+    }
+
+    #[test]
+    fn missing_linked_geometry_causes_a_warning() {
+        let structure = |linked: &str| format!(
+            r#"<Structure Name="S" LinkedGeometry="{linked}" StructureType="Detail" CrossSectionType="Tube"
+                CrossSectionHeight="2" CrossSectionWallThickness="1"/>"#
+        );
+
+        assert!(verify_geometries_with_warnings(&structure("Base")).unwrap().1.is_empty());
+        let (_, warnings) = verify_geometries_with_warnings(&structure("")).unwrap();
+        assert_eq!(warnings.len(), 1, "{:?}", warnings);
+        assert!(warnings[0].contains("has no LinkedGeometry"));
+        assert!(verify_geometries(&structure("Missing")).unwrap_err().contains("Missing not found"));
+    }
+
+    #[test]
+    fn color_spaces_without_name_are_allowed() {
+        let verify = |name: &str| {
+            let mut descriptions: PhysicalDescriptions = quick_xml::de::from_str(&format!(
+                r#"<PhysicalDescriptions><ColorSpace Name="{name}" Mode="sRGB"/><AdditionalColorSpaces>
+                    <ColorSpace Name="{name}" Mode="sRGB"/></AdditionalColorSpaces></PhysicalDescriptions>"#
+            )).unwrap();
+            descriptions.verify_self(&mut VerificationRoots::new()).map(|warnings| warnings.len())
+        };
+
+        assert_eq!(verify(""), Ok(1));
+        assert!(verify("A").unwrap_err().contains("Duplicate ColorSpace name 'A'"));
+    }
+
+    #[test]
+    fn invalid_revisions_are_removed() {
+        let verify = |attributes: &str| {
+            let mut revisions: Revisions = quick_xml::de::from_str(&format!(
+                r#"<Revisions><Revision Text="Valid" Date="2020-07-13T17:33:59"/><Revision Text="T" {attributes}/></Revisions>"#
+            )).unwrap();
+            let warnings = revisions.verify_self(&mut VerificationRoots::new()).unwrap();
+            assert_eq!(revisions.revisions[0].text, "Valid");
+            assert_eq!(revisions.revisions.len() + warnings.len(), 2);
+            revisions.revisions.get(1).map(|revision| revision.user_id)
+        };
+        let with_user = |id: &str| verify(&format!(r#"Date="2020-07-13T17:33:59" UserID="{id}""#));
+
+        assert_eq!(with_user("7"), Some(Some(7)));
+        assert_eq!(with_user(&Uint::MAX.to_string()), Some(Some(Uint::MAX)));
+        assert_eq!((with_user("0"), with_user("")), (Some(None), Some(None)));
+        assert_eq!((with_user("-2147483616"), with_user("abc")), (None, None));
+
+        for date in ["2026-05-26T18:14:37.729Z", "2026-08-14T09:20", "2018-15-17T16:00:00", "0-00-00T00:00:00", ""] {
+            assert_eq!(verify(&format!(r#"Date="{date}""#)), None, "{}", date);
+        }
+        assert_eq!(verify(""), None);
     }
 
     #[test]

@@ -5,7 +5,7 @@ use crate::gdtf_xml_scheme::dmx_modes::{ChannelFunction, DMXChannel, DMXMode, Fu
 use crate::gdtf_xml_scheme::geometries::TopLevelGeometry;
 use crate::parsing_helpers::{max_dmx_value, DMXAddress, DmxValue, DMXBreak};
 use crate::parsing_helpers::defaults::{default_mode_master_from, default_mode_master_to};
-use crate::parsing_helpers::verification::InitAtVerification;
+use crate::parsing_helpers::verification::{InitAtVerification, VerifyWarning};
 use crate::parsing_helpers::names_and_references::{ModeMasterNodePath, Named, NodePath, ReferencedGeometry, TopLevelGeometryNameReference};
 
 impl DMXMode {
@@ -47,12 +47,6 @@ impl DMXMode {
                     logical_channel.name(), channel.name()
                 ));
             }
-        }
-
-        if channel.logical_channels.is_empty() {
-            return Err(format!(
-                "DMX-Channel {} has no LogicalChannel, but needs at least 1", channel.name()
-            ))
         }
 
         Ok(())
@@ -186,6 +180,17 @@ impl DMXChannel {
 }
 
 impl ChannelFunction {
+    fn remove_mode_master(&mut self) -> VerifyWarning {
+        let master = std::mem::take(&mut self.mode_master);
+        self.mode_from = InitAtVerification::Unused;
+        self.mode_to = InitAtVerification::Unused;
+
+        VerifyWarning::IgnoredExcessInformation(format!(
+            "ModeMaster '{}' of ChannelFunction '{}' covers the whole range, so the function is always active. The \
+             ModeMaster will be removed.", master.path_string(), self.name
+        ))
+    }
+
     /// The channel of the ModeMaster, even if the ModeMaster is a channel function
     fn master_channel<'a>(&self, mode: &'a DMXMode) -> Result<Option<&'a DMXChannel>, String> {
         match &self.mode_master {
@@ -344,6 +349,39 @@ impl LogicalChannel {
 }
 
 impl DMXMode {
+    /// Removes all ModeMasters that never restrict their function, because it is active for every value of the master.
+    /// Without them, the function belongs to the same Mode Master Container as functions without a ModeMaster.
+    pub(crate) fn remove_fulfilled_mode_masters(&mut self) -> Vec<VerifyWarning> {
+        let are_fulfilled: Vec<bool> = self.dmx_channels.dmx_channels.iter()
+            .flat_map(|channel| &channel.logical_channels)
+            .flat_map(|logical_channel| &logical_channel.channel_functions)
+            .map(|function| self.has_fulfilled_mode_master(function))
+            .collect();
+
+        self.dmx_channels.dmx_channels.iter_mut()
+            .flat_map(|channel| &mut channel.logical_channels)
+            .flat_map(|logical_channel| &mut logical_channel.channel_functions)
+            .zip(are_fulfilled)
+            .filter(|(_, is_fulfilled)| *is_fulfilled)
+            .map(|(function, _)| function.remove_mode_master())
+            .collect()
+    }
+
+    /// Invalid ModeMasters are not fulfilled, they cause an error later
+    fn has_fulfilled_mode_master(&self, function: &ChannelFunction) -> bool {
+        if matches!(function.mode_master, ModeMasterNodePath::Inactive) {
+            return false;
+        }
+
+        self.mode_conditions(function, &mut Vec::new())
+            .is_ok_and(|conditions| conditions.iter().all(|(name, range)| self.is_whole_range(name, range)))
+    }
+
+    fn is_whole_range(&self, channel_name: &str, range: &RangeInclusive<u32>) -> bool {
+        self.find_channel(channel_name)
+            .is_ok_and(|channel| *range == (0..=max_dmx_value(channel.byte_count())))
+    }
+
     /// All conditions under which none of the containers is active. Starts with everything and removes one container
     /// after the other.
     fn conditions_without_container(&self, containers: &[ModeContainer]) -> Result<Vec<ModeConditions>, String> {
@@ -461,7 +499,7 @@ pub(crate) mod tests {
     use bytes::Bytes;
     use zip::{ZipArchive, ZipWriter};
     use crate::gdtf_xml_scheme::{FixtureType, Gdtf};
-    use crate::gdtf_xml_scheme::dmx_modes::FunctionSlot;
+    use crate::gdtf_xml_scheme::dmx_modes::{DMXChannels, FunctionSlot};
     use crate::gdtf_xml_scheme::supported_protocols::RDMSoftwareVersionID;
     use crate::parsing_helpers::verification::{VerificationRoots, Verify, VerifySelf};
 
@@ -711,6 +749,29 @@ pub(crate) mod tests {
         assert_eq!(find_gaps(&xml).0, [
             "0-255 while 'Base_A' is 100-255", "0-255 while 'Base_A' is 0-99 and 'Base_B' is 50-255",
         ]);
+    }
+
+    #[test]
+    fn mode_masters_with_whole_range_are_removed() {
+        let master = channel("A", "1,2", &(function("M", "0/1")));
+        let is_removed = |functions: &str, path: &str, to: &str| {
+            let follower = dependent("1", "0/1", path, "0/1", to) + &function("2", "80/1");
+            let mode = verify(&(master.clone() + functions + &channel("C", "4", &follower)))?;
+            let first = &mode.dmx_channels.dmx_channels.last().unwrap().logical_channels[0].channel_functions[0];
+            Ok::<_, String>(matches!(first.mode_master, ModeMasterNodePath::Inactive))
+        };
+
+        // The functions share the range like functions without a ModeMaster
+        assert_eq!(is_removed("", "Base_A", "255/1"), Ok(true));
+        assert_eq!(is_removed("", "Base_A.A.M", "255/1"), Ok(true));
+        assert!(is_removed("", "Base_A", "254/1").unwrap_err().contains("active at the same time"));
+
+        // B1 covers the whole range of B, but isn't always active
+        let b = channel("B", "3", &(
+            dependent("B1", "0/1", "Base_A", "0/1", "99/1") + &dependent("B2", "0/1", "Base_A", "100/1", "255/1")
+        ));
+        assert_eq!(is_removed(&b, "Base_B", "255/1"), Ok(true));
+        assert!(is_removed(&b, "Base_B.B.B1", "255/1").unwrap_err().contains("active at the same time"));
     }
 
     #[test]
@@ -985,6 +1046,49 @@ pub(crate) mod tests {
 
         let same_channels = channel("A", "1", &function("1", "0/1")) + &channel("A", "2", &function("1", "0/1"));
         assert_err(verify(&same_channels), "DMXChannel name 'Base_A' is not unique");
+    }
+
+    #[test]
+    fn channels_without_function_can_have_the_same_name() {
+        for attribute in ["NoFeature", "Dummy"] {
+            let mode = format!(
+                r#"<DMXMode Name="Mode" Geometry="Base"><DMXChannels>{}</DMXChannels></DMXMode>"#,
+                (1..=3).map(|offset| channel(attribute, &offset.to_string(), "")).collect::<String>()
+            );
+            let mut channels: DMXMode = quick_xml::de::from_str(&mode).unwrap();
+            let warnings = channels.dmx_channels.verify_self(&mut VerificationRoots::new()).unwrap();
+            assert_eq!(warnings.len(), 1);
+            assert!(warnings[0].to_string().contains(&format!("'Base_{attribute}' is not unique")));
+        }
+    }
+
+    #[test]
+    fn mode_master_on_shared_channel_name_is_rejected() {
+        let placeholders = |count: u32| (1..=count)
+            .map(|offset| channel("NoFeature", &offset.to_string(), &function("1", "0/1")))
+            .collect::<String>();
+        let verify_channels = |count: u32, master: &str| {
+            let follower = channel("A", "9", &dependent("1", "0/1", master, "0/1", "255/1"));
+            let xml = format!("<DMXChannels>{}{}</DMXChannels>", placeholders(count), follower);
+            let mut channels: DMXChannels = quick_xml::de::from_str(&xml).unwrap();
+            channels.verify_self(&mut VerificationRoots::new()).map(|warnings| warnings.len())
+        };
+
+        for master in ["Base_NoFeature", "Base_NoFeature.NoFeature.1"] {
+            assert_eq!(verify_channels(1, master), Ok(0));
+            assert!(verify_channels(2, master).unwrap_err().contains("is ambiguous"));
+        }
+        assert_eq!(verify_channels(2, ""), Ok(1));
+    }
+
+    #[test]
+    fn channels_without_logical_channel_are_kept() {
+        let empty = |offset: u8| format!(r#"<DMXChannel Offset="{offset}" Geometry="Base"/>"#);
+        let (mode, warnings) = verify_with_warnings(&(empty(1) + &empty(2))).unwrap();
+
+        assert_eq!(mode.dmx_channels.dmx_channels.len(), 2);
+        assert_eq!(warnings.iter().filter(|warning| warning.contains("has no LogicalChannel")).count(), 2);
+        assert_err(verify(&(empty(1) + &empty(1))), "occurs more than once");
     }
 
     /// Verifies two channels, the first one with the given attributes. Returns its InitialFunction.

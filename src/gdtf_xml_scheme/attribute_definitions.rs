@@ -5,7 +5,7 @@ use gdtf_derive::GdtfVerify;
 use crate::parsing_helpers::{
     ColorCie, Float, PhysicalUnit, SubPhysicalUnitType,
 };
-use crate::parsing_helpers::names_and_references::{Name, Named, NodePath, OptionalNodePath};
+use crate::parsing_helpers::names_and_references::{Name, Named, OptionalNodePath};
 use crate::parsing_helpers::verification::{Verify, VerifySelf};
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
@@ -60,7 +60,7 @@ pub struct Feature {
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[verify(uniqueness = attributes)]
+#[verify(verify_self)]
 pub struct Attributes {
     #[serde(rename = "Attribute", default)]
     pub attributes: Vec<Attribute>,
@@ -78,8 +78,9 @@ pub struct Attribute {
     #[serde(rename = "@ActivationGroup", default)]
     pub activation_group: OptionalNodePath<ActivationGroup>,
 
-    #[serde(rename = "@Feature")]
-    pub feature: NodePath<Feature>,
+    //Deviation: The feature is required, but some fixtures don't have it. The verification warns about it.
+    #[serde(rename = "@Feature", default)]
+    pub feature: OptionalNodePath<Feature>,
 
     #[serde(rename = "@MainAttribute", default)]
     pub main_attribute: OptionalNodePath<Attribute>,

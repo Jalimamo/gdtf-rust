@@ -654,6 +654,15 @@ impl ModeMasterNodePath {
         }
     }
     
+    /// Name of the DMXChannel, even if the ModeMaster is a channel function
+    pub(crate) fn channel_name(&self) -> Option<&String> {
+        match self {
+            Self::ToDMXChannel(path) => path.0.first(),
+            Self::ToChannelFunction(path) => path.0.first(),
+            Self::Inactive => None,
+        }
+    }
+
     pub fn path_string(&self) -> String {
         match self {
             Self::ToDMXChannel(path) => path.to_string(),

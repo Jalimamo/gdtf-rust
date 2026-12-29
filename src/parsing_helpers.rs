@@ -1,3 +1,4 @@
+pub mod archive;
 pub mod names_and_references;
 pub mod resources;
 pub mod defaults;
@@ -7,6 +8,7 @@ mod dmx_verification;
 use std::fmt::{self, Display, Formatter};
 use std::io::Cursor;
 use std::ops::Add;
+use std::str::FromStr;
 use serde::{Deserialize, Deserializer};
 use chrono::NaiveDateTime;
 use crate::parsing_helpers::DMXAddress::{Absolute, UniverseAddress};
@@ -40,12 +42,11 @@ pub type Float = f64;
 #[derive(Debug, Clone, PartialEq)]
 pub struct GdtfDate(pub NaiveDateTime);
 
-impl<'de> Deserialize<'de> for GdtfDate {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error> where D: Deserializer<'de> {
-        let s = String::deserialize(deserializer)?;
-        let parsed = NaiveDateTime::parse_from_str(&s, "%Y-%m-%dT%H:%M:%S")
-            .map_err(serde::de::Error::custom)?;
-        Ok(GdtfDate(parsed))
+impl FromStr for GdtfDate {
+    type Err = chrono::ParseError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S").map(GdtfDate)
     }
 }
 
@@ -801,9 +802,10 @@ pub fn empty_resource_as_none<'de, D, T: ResourceType>(deserializer: D)
     Ok(opt.filter(|res| !res.0.trim().is_empty()))
 }
 
-pub fn zero_as_none<'de, D>(deserializer: D) -> Result<Option<Uint>, D::Error> where D: Deserializer<'de> {
-    let opt = Option::<Uint>::deserialize(deserializer)?;
-    Ok(opt.filter(|value| *value != Uint::from(0u64)))
+pub fn empty_geometry_as_none<'de, D>(deserializer: D) -> Result<Option<GeometryNameReference>, D::Error>
+where D: Deserializer<'de>
+{
+    Ok(empty_name_as_none(deserializer)?.map(GeometryNameReference))
 }
 
 fn parse_gdtf_matrix<const ROWS: usize, const COLS: usize>(s: &str) -> Result<[[f64; COLS]; ROWS], String> {

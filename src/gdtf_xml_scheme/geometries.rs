@@ -4,7 +4,8 @@ use serde::Deserialize;
 use gdtf_derive::GdtfVerify;
 use crate::parsing_helpers::{
     BeamType, DMXAddress, Float, FuseRating, Int, LampType, LaserColorType, Matrix, SemiUniqueBreak,
-    StructureCrossSectionType, StructureType, SupportType, Vector3, WiringObjectComponentType, WiringOrientation
+    StructureCrossSectionType, StructureType, SupportType, Vector3, WiringObjectComponentType, WiringOrientation,
+    empty_geometry_as_none,
 };
 use crate::parsing_helpers::defaults::{
     default_color_temperature, default_luminous_flux, default_power_consumption, default_beam_radius, default_position,
@@ -401,8 +402,9 @@ pub struct StructureGeometry {
     #[serde(rename = "@Position", default = "default_position")]
     pub position: Matrix,
 
-    #[serde(rename = "@LinkedGeometry")]
-    pub linked_geometry: GeometryNameReference,
+    //Deviation: The linked geometry is required, but some fixtures don't have it. The verification warns about it.
+    #[serde(rename = "@LinkedGeometry", default, deserialize_with = "empty_geometry_as_none")]
+    pub linked_geometry: Option<GeometryNameReference>,
     #[serde(rename = "@StructureType")]
     pub structure_type: StructureType,
     #[serde(rename = "@CrossSectionType")]
