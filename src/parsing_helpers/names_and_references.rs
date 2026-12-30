@@ -540,61 +540,81 @@ impl Named for GeometryReferenceDmxBreak {
     fn name(&self) -> String {self.dmx_break.to_string()}
 }
 
+/// Refers to another node by the names on the way to it, for example "Head_Dimmer.Dimmer.Dimmer 1". Use `resolve` to get
+/// the node.
 #[derive(Debug, Clone, PartialEq)]
-pub struct NodePath<T: Verify>(pub Vec<String>, PhantomData<T>);
+pub struct NodePath<T: Verify> {
+    pub names: Vec<String>,
+    /// Name of the node in which the path starts, for example the DMXMode. Set by the verification, None if the path
+    /// starts in the FixtureType.
+    root: Option<String>,
+    target: PhantomData<T>,
+}
 
 impl<'de, T: Verify> Deserialize<'de> for NodePath<T> {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error> where D: Deserializer<'de> {
         let s = String::deserialize(deserializer)?;
-        let path = s.split('.').map(|p| p.to_string()).collect();
-        Ok(NodePath(path, PhantomData))
+        Ok(NodePath::new(s.split('.').map(|p| p.to_string()).collect()))
     }
 }
 
 impl<T: Verify> NodePath<T> {
-    pub(crate) fn new(path: Vec<String>) -> Self {
-        NodePath(path, PhantomData)
+    pub(crate) fn new(names: Vec<String>) -> Self {
+        NodePath { names, root: None, target: PhantomData }
     }
 }
 
+#[allow(private_bounds)]
 impl<T: Verify> NodePath<T> where FixtureType: ResolveNodePath<T> {
-    pub fn get<'a>(
-        &self, fixture_type: &'a FixtureType, root_data: <FixtureType as ResolveNodePath<T>>::RootData
-    ) -> PathResult<&'a T> {
-        let path = root_data.prepend_to_path(&self.0);
+    /// The node the path refers to. `fixture_type` has to be the one that contains the path.
+    pub fn resolve<'a>(&self, fixture_type: &'a FixtureType) -> Option<&'a T> {
+        match self.find(fixture_type) {
+            Exists(node) => Some(node),
+            _ => None,
+        }
+    }
 
-        fixture_type.resolve_path(&path)
+    fn find<'a>(&self, fixture_type: &'a FixtureType) -> PathResult<&'a T> {
+        let absolute_path: Vec<String> = self.root.iter().chain(&self.names).cloned().collect();
+
+        fixture_type.resolve_path(&absolute_path)
+    }
+
+    /// Remembers where the path starts, so that `resolve` works after the verification
+    pub(crate) fn find_from_roots<'a>(&mut self, roots: &'a mut VerificationRoots) -> PathResult<&'a T> {
+        self.root = match <FixtureType as ResolveNodePath<T>>::root_name(roots) {
+            Exists(name) => name,
+            _ => return InvalidRoot,
+        };
+
+        match roots.get_mut_from_type::<FixtureType>() {
+            Some(fixture_type) => self.find(fixture_type),
+            None => InvalidRoot,
+        }
     }
 
     pub(crate) fn is_resolvable(&self, roots: &mut VerificationRoots) -> bool {
-        matches!(self.get_from_roots(roots), Exists(_))
-    }
-
-    pub fn get_from_roots<'a>(&self, roots: &'a mut VerificationRoots) -> PathResult<&'a T> {
-        let root_data = match <<FixtureType as ResolveNodePath<T>>::RootData>::from_roots(roots) {
-            Exists(data) => data,
-            PathWrong => return PathWrong,
-            Missing => return Missing,
-            InvalidRoot => return InvalidRoot,
-        };
-
-        let Some(fixture_type) = roots.get_mut_from_type::<FixtureType>() else {
-            return InvalidRoot;
-        };
-
-        self.get(fixture_type, root_data)
+        matches!(Self::new(self.names.clone()).find_from_roots(roots), Exists(_))
     }
 }
 
 impl<T: Verify> Display for NodePath<T> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f,"{}",self.0.join("."))
+        write!(f,"{}",self.names.join("."))
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(transparent)]
 pub struct OptionalNodePath<T: Verify>(pub Option<NodePath<T>>);
+
+#[allow(private_bounds)]
+impl<T: Verify> OptionalNodePath<T> where FixtureType: ResolveNodePath<T> {
+    /// Like `NodePath::resolve`. None, if there is no path.
+    pub fn resolve<'a>(&self, fixture_type: &'a FixtureType) -> Option<&'a T> {
+        self.0.as_ref()?.resolve(fixture_type)
+    }
+}
 
 impl<T: Verify> Default for OptionalNodePath<T> {
     fn default() -> Self {
@@ -619,10 +639,11 @@ pub enum ModeMasterNodePath {
     Inactive
 }
 
+/// The node a `ModeMasterNodePath` refers to
+#[derive(Debug, Clone, Copy)]
 pub enum ModeMasterObject<'a> {
     DMXChannel(&'a DMXChannel),
     ChannelFunction(&'a ChannelFunction),
-    Inactive
 }
 
 impl<'de> Deserialize<'de> for ModeMasterNodePath {
@@ -649,22 +670,20 @@ impl<'de> Deserialize<'de> for ModeMasterNodePath {
 }
 
 impl ModeMasterNodePath {
-    pub fn get<'a>(&self, roots: &'a mut VerificationRoots) -> PathResult<ModeMasterObject<'a>> {
+    /// Like `NodePath::resolve`. None, if there is no ModeMaster.
+    pub fn resolve<'a>(&self, fixture_type: &'a FixtureType) -> Option<ModeMasterObject<'a>> {
         match self {
-            Self::ToDMXChannel(path) =>
-                path.get_from_roots(roots).map(ModeMasterObject::DMXChannel),
-            Self::ToChannelFunction(path) =>
-                path.get_from_roots(roots).map(ModeMasterObject::ChannelFunction),
-            Self::Inactive =>
-                Exists(ModeMasterObject::Inactive),
+            Self::ToDMXChannel(path) => path.resolve(fixture_type).map(ModeMasterObject::DMXChannel),
+            Self::ToChannelFunction(path) => path.resolve(fixture_type).map(ModeMasterObject::ChannelFunction),
+            Self::Inactive => None,
         }
     }
-    
+
     /// Name of the DMXChannel, even if the ModeMaster is a channel function
     pub(crate) fn channel_name(&self) -> Option<&String> {
         match self {
-            Self::ToDMXChannel(path) => path.0.first(),
-            Self::ToChannelFunction(path) => path.0.first(),
+            Self::ToDMXChannel(path) => path.names.first(),
+            Self::ToChannelFunction(path) => path.names.first(),
             Self::Inactive => None,
         }
     }
@@ -681,60 +700,25 @@ impl ModeMasterNodePath {
 
 
 
-pub trait ResolveNodePath<T: Verify> {
-    type RootData:RelativeNodeStartData;
+pub(crate) trait ResolveNodePath<T: Verify> {
+    /// Name of the node in which the paths start, None for the FixtureType. It is the first name for `resolve_path`.
+    fn root_name(_roots: &mut VerificationRoots) -> PathResult<Option<String>> {
+        Exists(None)
+    }
     fn resolve_path(&self, path: &[String]) -> PathResult<&T>;
 }
 
-pub trait RelativeNodeStartData: Sized {
-    fn from_roots(roots: &mut VerificationRoots) -> PathResult<Self>;
-    fn prepend_to_path(self, path: &[String]) -> Vec<String>;
-}
-pub struct NoNodeRootData;
-impl RelativeNodeStartData for NoNodeRootData {
-    fn from_roots(_: &mut VerificationRoots) -> PathResult<Self> {
-        Exists(NoNodeRootData)
-    }
-    fn prepend_to_path(self, path: &[String]) -> Vec<String> {
-        path.to_vec()
-    }
+fn mode_name(roots: &mut VerificationRoots) -> PathResult<Option<String>> {
+    roots.get_mut_from_type::<DMXMode>()
+        .map_or(InvalidRoot, |mode| Exists(Some(mode.name.to_string())))
 }
 
-pub struct DmxModeNodeRootData(String);
-impl RelativeNodeStartData for DmxModeNodeRootData {
-    fn from_roots(roots: &mut VerificationRoots) -> PathResult<Self> {
-        let node_name = roots
-            .get_mut_from_type::<DMXMode>()    // 0: Gdtf, 1: FixtureType, 2: DMXModes, 3: DMXMode
-            .map(|dmx_mode| dmx_mode.name.to_string());
-
-        node_name.map_or(InvalidRoot, |x |Exists(DmxModeNodeRootData(x)))
-    }
-    fn prepend_to_path(self, path: &[String]) -> Vec<String> {
-        let mut result = vec![self.0];
-        result.extend_from_slice(path);
-        result
-    }
+fn attribute_name(roots: &mut VerificationRoots) -> PathResult<Option<String>> {
+    roots.get_mut_from_type::<ChannelFunction>()
+        .map_or(InvalidRoot, |function| Exists(Some(function.attribute.to_string())))
 }
-
-pub struct AttributeNodeRootData(String);
-impl RelativeNodeStartData for AttributeNodeRootData {
-    fn from_roots(roots: &mut VerificationRoots) -> PathResult<Self> {
-        let node_name = roots
-            .get_mut_from_type::<ChannelFunction>()
-            .map(|channel_function| channel_function.attribute.to_string());
-
-        node_name.map_or(InvalidRoot, |x |Exists(AttributeNodeRootData(x)))
-    }
-    fn prepend_to_path(self, path: &[String]) -> Vec<String> {
-        let mut result = vec![self.0];
-        result.extend_from_slice(path);
-        result
-    }
-}
-
 
 impl ResolveNodePath<ActivationGroup> for FixtureType {
-    type RootData = NoNodeRootData;
     fn resolve_path(&self, path: &[String]) -> PathResult<&ActivationGroup> {
         let [target_name] = path else {
             return PathWrong
@@ -750,7 +734,6 @@ impl ResolveNodePath<ActivationGroup> for FixtureType {
 }
 
 impl ResolveNodePath<Feature> for FixtureType {
-    type RootData = NoNodeRootData;
     fn resolve_path(&self, path: &[String]) -> PathResult<&Feature> {
         let [target_group, target_feature] = path else {
             return PathWrong
@@ -766,7 +749,6 @@ impl ResolveNodePath<Feature> for FixtureType {
 }
 
 impl ResolveNodePath<Attribute> for FixtureType {
-    type RootData = NoNodeRootData;
     fn resolve_path(&self, path: &[String]) -> PathResult<&Attribute> {
         let [target_name] = path else {
             return PathWrong
@@ -780,7 +762,6 @@ impl ResolveNodePath<Attribute> for FixtureType {
 }
 
 impl ResolveNodePath<Filter> for FixtureType {
-    type RootData = NoNodeRootData;
     fn resolve_path(&self, path: &[String]) -> PathResult<&Filter> {
         let [target_name] = path else {
             return PathWrong
@@ -796,7 +777,6 @@ impl ResolveNodePath<Filter> for FixtureType {
 }
 
 impl ResolveNodePath<Emitter> for FixtureType {
-    type RootData = NoNodeRootData;
     fn resolve_path(&self, path: &[String]) -> PathResult<&Emitter> {
         let [target_name] = path else {
             return PathWrong
@@ -812,7 +792,9 @@ impl ResolveNodePath<Emitter> for FixtureType {
 }
 
 impl ResolveNodePath<ChannelFunction> for FixtureType {
-    type RootData = DmxModeNodeRootData;
+    fn root_name(roots: &mut VerificationRoots) -> PathResult<Option<String>> {
+        mode_name(roots)
+    }
     fn resolve_path(&self, path: &[String]) -> PathResult<&ChannelFunction> {
         let [
         target_dmx_mode,
@@ -838,7 +820,6 @@ impl ResolveNodePath<ChannelFunction> for FixtureType {
 }
 
 impl ResolveNodePath<Wheel> for FixtureType {
-    type RootData = NoNodeRootData;
     fn resolve_path(&self, path: &[String]) -> PathResult<&Wheel> {
         let [target_name] = path else {
             return PathWrong
@@ -853,7 +834,6 @@ impl ResolveNodePath<Wheel> for FixtureType {
 }
 
 impl ResolveNodePath<ColorSpace> for FixtureType {
-    type RootData = NoNodeRootData;
     fn resolve_path(&self, path: &[String]) -> PathResult<&ColorSpace> {
         let [target_name] = path else {
             return PathWrong
@@ -873,7 +853,6 @@ impl ResolveNodePath<ColorSpace> for FixtureType {
 }
 
 impl ResolveNodePath<Gamut> for FixtureType {
-    type RootData = NoNodeRootData;
     fn resolve_path(&self, path: &[String]) -> PathResult<&Gamut> {
         let [target_name] = path else {
             return PathWrong
@@ -889,7 +868,9 @@ impl ResolveNodePath<Gamut> for FixtureType {
 }
 
 impl ResolveNodePath<DMXChannel> for FixtureType {
-    type RootData = DmxModeNodeRootData;
+    fn root_name(roots: &mut VerificationRoots) -> PathResult<Option<String>> {
+        mode_name(roots)
+    }
     fn resolve_path(&self, path: &[String]) -> PathResult<&DMXChannel> {
         let [
         target_dmx_mode,
@@ -908,7 +889,6 @@ impl ResolveNodePath<DMXChannel> for FixtureType {
 }
 
 impl ResolveNodePath<DmxProfile> for FixtureType {
-    type RootData = NoNodeRootData;
     fn resolve_path(&self, path: &[String]) -> PathResult<&DmxProfile> {
         let [target_name] = path else {
             return PathWrong
@@ -924,7 +904,9 @@ impl ResolveNodePath<DmxProfile> for FixtureType {
 }
 
 impl ResolveNodePath<SubPhysicalUnit> for FixtureType {
-    type RootData = AttributeNodeRootData;
+    fn root_name(roots: &mut VerificationRoots) -> PathResult<Option<String>> {
+        attribute_name(roots)
+    }
     fn resolve_path(&self, path: &[String]) -> PathResult<&SubPhysicalUnit> {
         let [attribute_name, target_name] = path else {
             return PathWrong
@@ -940,7 +922,6 @@ impl ResolveNodePath<SubPhysicalUnit> for FixtureType {
 }
 
 impl ResolveNodePath<DMXMode> for FixtureType {
-    type RootData = NoNodeRootData;
     fn resolve_path(&self, path: &[String]) -> PathResult<&DMXMode> {
         let [target_name] = path else {
             return PathWrong
@@ -954,20 +935,9 @@ impl ResolveNodePath<DMXMode> for FixtureType {
 }
 
 
-pub enum PathResult<T> {
+pub(crate) enum PathResult<T> {
     Exists(T),
     PathWrong,
     Missing,
     InvalidRoot
-}
-
-impl<T> PathResult<T> {
-    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> PathResult<U> {
-        match self {
-            Exists(u) => Exists(f(u)),
-            PathWrong => PathWrong,
-            Missing => Missing,
-            InvalidRoot => InvalidRoot,
-        }
-    }
 }

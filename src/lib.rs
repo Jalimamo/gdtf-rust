@@ -38,7 +38,7 @@ pub mod data_types {
         WiringObjectComponentType, WiringOrientation, DMX_UNIVERSE_SIZE,
     };
     pub use crate::parsing_helpers::names_and_references::{
-        GeometryNameReference, ModeMasterNodePath, ModelReference, Name, NodePath, OptionalModelReference,
+        GeometryNameReference, ModeMasterNodePath, ModeMasterObject, ModelReference, Name, NodePath, OptionalModelReference,
         OptionalNodePath, ReferencedGeometries, ReferencedGeometry, TopLevelGeometryNameReference, TopLevelGeometryType,
     };
     pub use crate::parsing_helpers::resources::{Model3DFile, Resource, RootPNG, TextureFile, WheelPNG};

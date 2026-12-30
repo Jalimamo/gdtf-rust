@@ -9,7 +9,7 @@ use quick_xml::DeError;
 use serde::Deserialize;
 use gdtf_derive::GdtfVerify;
 use crate::gdtf_xml_scheme::attribute_definitions::AttributeDefinitions;
-use crate::gdtf_xml_scheme::dmx_modes::DMXModes;
+use crate::gdtf_xml_scheme::dmx_modes::{DMXMode, DMXModes};
 use crate::gdtf_xml_scheme::fixture_type_presets::FTPresets;
 use crate::gdtf_xml_scheme::geometries::Geometries;
 use crate::gdtf_xml_scheme::models::Models;
@@ -130,4 +130,11 @@ pub struct FixtureType {
 
     #[serde(rename = "Protocols", default)]
     pub protocols: Option<Protocols>,
+}
+
+impl FixtureType {
+    /// The DMX mode with exactly this name
+    pub fn mode(&self, name: &str) -> Option<&DMXMode> {
+        self.dmx_modes.modes.iter().find(|mode| mode.name.as_str() == name)
+    }
 }

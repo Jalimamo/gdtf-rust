@@ -1143,6 +1143,10 @@ impl VerifySelf for DMXChannel {
         warnings.extend(self.distribute_default(mode)?);
         warnings.extend(self.verify_initial_function());
 
+        if let Verified(path) = &mut self.initial_function {
+            path.find_from_roots(roots);
+        }
+
         Ok(warnings)
     }
 }
@@ -1226,7 +1230,7 @@ impl DMXChannel {
     }
 
     fn contains_function(&self, path: &NodePath<ChannelFunction>) -> bool {
-        let [channel_name, logical_channel_name, function_name] = path.0.as_slice() else {
+        let [channel_name, logical_channel_name, function_name] = path.names.as_slice() else {
             return false;
         };
 

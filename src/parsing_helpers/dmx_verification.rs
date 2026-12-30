@@ -194,8 +194,8 @@ impl ChannelFunction {
     /// The channel of the ModeMaster, even if the ModeMaster is a channel function
     fn master_channel<'a>(&self, mode: &'a DMXMode) -> Result<Option<&'a DMXChannel>, String> {
         match &self.mode_master {
-            ModeMasterNodePath::ToDMXChannel(path) => mode.find_channel(&path.0[0]).map(Some),
-            ModeMasterNodePath::ToChannelFunction(path) => mode.find_channel(&path.0[0]).map(Some),
+            ModeMasterNodePath::ToDMXChannel(path) => mode.find_channel(&path.names[0]).map(Some),
+            ModeMasterNodePath::ToChannelFunction(path) => mode.find_channel(&path.names[0]).map(Some),
             ModeMasterNodePath::Inactive => Ok(None),
         }
     }
@@ -436,7 +436,7 @@ impl DMXMode {
     {
         let not_found = || format!("ModeMaster function '{}' does not exist in DMX mode '{}'", path, self.name);
 
-        let [channel_name, logical_channel_name, function_name] = path.0.as_slice() else {
+        let [channel_name, logical_channel_name, function_name] = path.names.as_slice() else {
             return Err(not_found());
         };
 
@@ -465,9 +465,9 @@ impl DMXMode {
 
         let (channel_name, mut conditions) = match &function.mode_master {
             ModeMasterNodePath::Inactive => return Ok(ModeConditions::new()),
-            ModeMasterNodePath::ToDMXChannel(path) => (&path.0[0], ModeConditions::new()),
+            ModeMasterNodePath::ToDMXChannel(path) => (&path.names[0], ModeConditions::new()),
             ModeMasterNodePath::ToChannelFunction(path) => {
-                (&path.0[0], self.master_function_conditions(function, path, &dependency, visited)?)
+                (&path.names[0], self.master_function_conditions(function, path, &dependency, visited)?)
             }
         };
         add_condition(&mut conditions, channel_name, dependency.range);
@@ -495,6 +495,7 @@ impl DMXMode {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::parsing_helpers::names_and_references::ModeMasterObject;
     use std::io::Cursor;
     use bytes::Bytes;
     use zip::{ZipArchive, ZipWriter};
@@ -1133,6 +1134,44 @@ pub(crate) mod tests {
             assert_eq!(initial, "Base_A.A.1");
             assert_eq!(warnings.len(), 1, "{:?}", warnings);
         }
+    }
+
+    #[test]
+    fn verified_paths_can_be_resolved() {
+        // Both modes have the same names, so the paths have to find the nodes of their own mode
+        let mode = |name: &str, default: &str| format!(
+            r#"<DMXMode Name="{name}" Geometry="Base"><DMXChannels>{}
+                <DMXChannel Offset="2" Geometry="Base"><LogicalChannel Attribute="B">
+                    <ChannelFunction Name="1" Attribute="A" ModeMaster="Base_A" ModeFrom="0/1" ModeTo="9/1">
+                        <SubChannelSet Name="S" PhysicalFrom="0" PhysicalTo="1" SubPhysicalUnit="Duration"/>
+                    </ChannelFunction>
+                    <ChannelFunction Name="2" ModeMaster="Base_A.A.1" ModeFrom="10/1" ModeTo="255/1"/>
+                </LogicalChannel></DMXChannel>
+            </DMXChannels></DMXMode>"#,
+            channel("A", "1", &format!(r#"<ChannelFunction Name="1" Default="{default}"/>"#))
+        );
+        let modes = mode("M1", "1/1") + &mode("M2", "2/1");
+        let (fixture_type, _) = verify_gdtf(r#"<Geometry Name="Base"/>"#, &modes).unwrap();
+
+        for name in ["M1", "M2"] {
+            let [master, dependent] = fixture_type.mode(name).unwrap().dmx_channels.dmx_channels.as_slice() else {
+                panic!("Mode {} should have 2 channels", name);
+            };
+            let master_function = &master.logical_channels[0].channel_functions[0];
+            let functions = &dependent.logical_channels[0].channel_functions;
+
+            assert!(verified(&master.initial_function).resolve(&fixture_type)
+                .is_some_and(|function| std::ptr::eq(function, master_function)));
+            assert!(matches!(functions[0].mode_master.resolve(&fixture_type),
+                Some(ModeMasterObject::DMXChannel(found)) if std::ptr::eq(found, master)));
+            assert!(matches!(functions[1].mode_master.resolve(&fixture_type),
+                Some(ModeMasterObject::ChannelFunction(found)) if std::ptr::eq(found, master_function)));
+            assert!(master_function.mode_master.resolve(&fixture_type).is_none());
+            assert_eq!(functions[0].attribute.resolve(&fixture_type).unwrap().name.as_str(), "A");
+            assert!(functions[0].sub_channel_sets[0].sub_physical_unit.resolve(&fixture_type).is_some());
+            assert!(functions[0].wheel.resolve(&fixture_type).is_none());
+        }
+        assert!(fixture_type.mode("M3").is_none());
     }
 
     #[test]

@@ -149,11 +149,11 @@ impl<T: Verify + 'static> Verify for NodePath<T> where FixtureType: ResolveNodeP
     fn verify(&mut self, roots: &mut VerificationRoots, _archive: &mut ZipArchive<Cursor<Bytes>>)
               -> Result<Vec<VerifyWarning>, String>
     {
-        match self.get_from_roots(roots) {
+        match self.find_from_roots(roots) {
             Exists(_) => Ok(Vec::new()),
-            PathWrong => Err(format!("Invalid Node Path format: {}", self.0.join("."))),
-            Missing => Err(format!("Unresolved NodePath: Target '{}' does not exist", self.0.join("."))),
-            InvalidRoot => Err(format!("NodePath validation failed: GDTF root document context is missing: {}", self.0.join("."))),
+            PathWrong => Err(format!("Invalid Node Path format: {}", self)),
+            Missing => Err(format!("Unresolved NodePath: Target '{}' does not exist", self)),
+            InvalidRoot => Err(format!("NodePath validation failed: GDTF root document context is missing: {}", self)),
         }
     }
     fn as_any_mut(&mut self) -> &mut dyn Any {self}
@@ -188,16 +188,13 @@ impl<T: Verify + 'static> Verify for OptionalNodePath<T> where FixtureType: Reso
 }
 
 impl Verify for ModeMasterNodePath {
-    fn verify(&mut self, roots: &mut VerificationRoots, _archive: &mut ZipArchive<Cursor<Bytes>>)
+    fn verify(&mut self, roots: &mut VerificationRoots, archive: &mut ZipArchive<Cursor<Bytes>>)
               -> Result<Vec<VerifyWarning>, String>
     {
-        match self.get(roots) {
-            Exists(_) => Ok(Vec::new()),
-            PathWrong => Err(format!("Invalid Node Path format: {}", self.path_string())),
-            Missing => Err(format!("Unresolved NodePath: Target '{}' does not exist", self.path_string())),
-            InvalidRoot => Err(format!(
-                "NodePath validation failed: GDTF root document context is missing: {}", self.path_string()
-            )),
+        match self {
+            Self::ToDMXChannel(path) => path.verify(roots, archive),
+            Self::ToChannelFunction(path) => path.verify(roots, archive),
+            Self::Inactive => Ok(Vec::new()),
         }
     }
 
