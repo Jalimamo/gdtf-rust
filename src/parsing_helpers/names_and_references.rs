@@ -11,14 +11,14 @@ use gdtf_derive::GdtfVerify;
 use crate::gdtf_xml_scheme::attribute_definitions::{ActivationGroup, Attribute, Feature, FeatureGroup, SubPhysicalUnit};
 use crate::gdtf_xml_scheme::dmx_modes::{ChannelFunction, DMXChannel, DMXMode, LogicalChannel};
 use crate::gdtf_xml_scheme::FixtureType;
-use crate::gdtf_xml_scheme::geometries::{GeometryItem, GeometryReference, GeometryReferenceDmxBreak, TopLevelGeometry};
+use crate::gdtf_xml_scheme::geometries::{GeometryItem, GeometryReferenceDmxBreak, TopLevelGeometry};
 use crate::gdtf_xml_scheme::models::{Model, Models};
 use crate::gdtf_xml_scheme::physical_descriptions::{ColorSpace, DmxProfile, Emitter, Filter, Gamut};
 use crate::gdtf_xml_scheme::wheels::Wheel;
 use crate::parsing_helpers::{is_invalid_but_gdtf_name_we_allow_it, is_valid_gdtf_name_char, SemiUniqueBreak};
 use crate::parsing_helpers::names_and_references::PathResult::*;
 use crate::parsing_helpers::verification::{Verify, VerificationRoots, VerifyWarning};
-use crate::parsing_helpers::verification::VerifyWarning::{ConstraintIgnored, FallbackUsed, ProcessingSkipped};
+use crate::parsing_helpers::verification::VerifyWarning::{ConstraintIgnored, FallbackUsed};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Name(String);
@@ -192,24 +192,6 @@ impl GeometryNameReference {
             GeometryItem::Magnet(x) => Some(&mut x.children),
         }
     }
-
-    /// True for the top level geometry itself and everything below it. GeometryReferences are not followed.
-    pub fn is_part_of(&self, top_level: &TopLevelGeometryNameReference, geometries: &[TopLevelGeometry]) -> bool {
-        let Some(top_level) = top_level.get_this_geometry(geometries) else {
-            return false;
-        };
-
-        Self::contains_geometry(std::iter::once(&top_level.geometry), self.as_str())
-    }
-
-    fn contains_geometry<'a>(mut geometries: impl Iterator<Item=&'a GeometryItem>, name: &str) -> bool {
-        geometries.any(|g| {
-            g.name() == name ||
-                Self::contains_geometry(
-                    Self::children(g),name
-                )
-        })
-    }
 }
 
 
@@ -239,75 +221,6 @@ impl TopLevelGeometryNameReference {
         geometries.iter().find(|geo|
             geo.geometry.name() == self.as_str()
         )
-    }
-
-    pub fn get_referenced_geometries(&self, geometries: &[TopLevelGeometry]) -> Result<ReferencedGeometries, String> {
-        let Some(top_level) = self.get_this_geometry(geometries) else {
-            return Err(format!("Top-Level-Geometry {} not found", self));
-        };
-
-        let mut result = ReferencedGeometries::default();
-        let mut visited = vec![self.clone()];
-
-        Self::visit_geometry(&top_level.geometry, geometries, None, &mut visited, &mut result);
-
-        Ok(result)
-    }
-
-    fn visit_geometry(
-        geometry: &GeometryItem, all_geometries: &[TopLevelGeometry], current_breaks: Option<&[GeometryReferenceDmxBreak]>,
-        visited: &mut Vec<TopLevelGeometryNameReference>, result: &mut ReferencedGeometries
-    ) {
-        match geometry {
-            GeometryItem::GeometryReference(reference) => {
-                Self::visit_reference(
-                    reference, all_geometries, current_breaks, visited, result
-                );
-            }
-
-            _ => {
-                if let Some(current_breaks) = current_breaks {
-                    result.geometries.push(ReferencedGeometry{
-                        geometry: GeometryNameReference::from_geometry_item(geometry),
-                        dmx_break: current_breaks.to_vec(),
-                    });
-                }
-
-                for child in GeometryNameReference::children(geometry) {
-                    Self::visit_geometry(child, all_geometries, current_breaks, visited, result);
-                }
-            }
-        }
-    }
-
-    fn visit_reference(
-        reference: &GeometryReference, all_geometries: &[TopLevelGeometry],
-        current_breaks: Option<&[GeometryReferenceDmxBreak]>, visited: &mut Vec<TopLevelGeometryNameReference>,
-        result: &mut ReferencedGeometries
-    ) {
-
-        if visited.contains(&reference.geometry) {
-            result.warnings.push(ProcessingSkipped(format!(
-                "Circular GeometryReference detected: '{}'.",
-                reference.geometry,
-            )));
-
-            return;
-        }
-
-        let Some(referenced_geometry) = reference.geometry.get_this_geometry(all_geometries) else {
-            unreachable!();
-        };
-
-        let combined_breaks = combine_breaks(
-            current_breaks, &reference.dmx_break, &mut result.warnings
-        );
-
-        visited.push(reference.geometry.clone());
-
-        Self::visit_geometry(&referenced_geometry.geometry, all_geometries, Some(&combined_breaks), visited, result);
-
-        visited.pop();
     }
 }
 
@@ -344,52 +257,6 @@ impl TopLevelGeometryType {
             },
             Self::GeometryReferenced | Self::DMXModeAndGeometryReferenced=> {},
         }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct ReferencedGeometry {
-    pub geometry: GeometryNameReference,
-    pub dmx_break: Vec<GeometryReferenceDmxBreak>,
-}
-
-pub struct ReferencedGeometries {
-    pub geometries: Vec<ReferencedGeometry>,
-    pub warnings: Vec<VerifyWarning>,
-}
-
-impl Default for ReferencedGeometries {
-    fn default() -> Self {
-        Self {
-            geometries: Vec::new(),
-            warnings: Vec::new(),
-        }
-    }
-}
-
-impl Display for ReferencedGeometries {
-    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
-        for geometry in &self.geometries {
-            writeln!(f, "Geometry: {}", geometry.geometry)?;
-
-            for dmx_break in &geometry.dmx_break {
-                writeln!(f,
-                         "  DMX break {:?}: Offset {:?}",
-                         dmx_break.dmx_break,
-                         dmx_break.dmx_offset
-                )?;
-            }
-        }
-
-        if !self.warnings.is_empty() {
-            writeln!(f, "Warnings:")?;
-
-            for warning in &self.warnings {
-                writeln!(f, "   - {}", warning)?;
-            }
-        }
-
-        Ok(())
     }
 }
 
@@ -471,8 +338,8 @@ impl Named for Model {
     fn name(&self) -> String {self.name.to_string()}
 }
 
-impl Named for GeometryItem {
-    fn name(&self) -> String {
+impl GeometryItem {
+    pub fn name(&self) -> String {
         match self {
             GeometryItem::Geometry(x) => x.name.to_string(),
             GeometryItem::Axis(x) => x.name.to_string(),
@@ -495,6 +362,10 @@ impl Named for GeometryItem {
             GeometryItem::Unknown => String::new(),
         }
     }
+}
+
+impl Named for GeometryItem {
+    fn name(&self) -> String {GeometryItem::name(self)}
 }
 
 impl Named for DMXMode {

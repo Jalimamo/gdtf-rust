@@ -28,6 +28,7 @@ use crate::parsing_helpers::{
         default_beam_angle, default_color_cie, default_field_angle,
         default_rectangle_ratio, default_throw_ratio
     },
+    mode_channels::ModeChannels,
     names_and_references::{
         GeometryNameReference, Name, NodePath, TopLevelGeometryNameReference, Named
     },
@@ -1023,30 +1024,15 @@ impl VerifySelf for DMXModes {
 
 impl VerifySelf for DMXMode {
     fn verify_self(&mut self, roots: &mut VerificationRoots) -> Result<Vec<VerifyWarning>, String> {
-        let mut warnings = Vec::new();
-        let mut dmx_offsets = HashSet::new();
-
-        let Some(geometries) = roots.get_mut_from_type::<FixtureType>()
-            .map(|fixture_type| &fixture_type.geometries.geometries)
-        else {
+        let Some(fixture_type) = roots.get_mut_from_type::<FixtureType>() else {
             unreachable!();
         };
 
-        let refs = self.geometry.get_referenced_geometries(geometries)?;
-        warnings.extend(refs.warnings.clone());
-
-        let mut non_native_channels = Vec::new();
-
-        for dmx_channel in &self.dmx_channels.dmx_channels {
-            Self::verify_channel(
-                &dmx_channel, &self.geometry, geometries, &mut dmx_offsets, &mut non_native_channels,
-            )?;
-
+        for channel in &self.dmx_channels.dmx_channels {
+            Self::verify_logical_channels(channel)?;
         }
 
-        Self::verify_referenced_channels(&non_native_channels, &*refs.geometries, &mut dmx_offsets)?;
-
-        Ok(warnings)
+        Ok(ModeChannels::find(self, &fixture_type.geometries.geometries)?.warnings)
     }
 }
 

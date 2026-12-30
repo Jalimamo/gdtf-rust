@@ -4,6 +4,7 @@ pub mod resources;
 pub mod defaults;
 pub mod verification;
 mod dmx_verification;
+pub mod mode_channels;
 
 use std::fmt::{self, Display, Formatter};
 use std::io::Cursor;
@@ -16,7 +17,7 @@ use crate::parsing_helpers::DmxValue::{Mirroring, Shifting};
 use arrayvec::ArrayVec;
 use zip::ZipArchive;
 use gdtf_derive::GdtfVerify;
-use crate::parsing_helpers::names_and_references::{GeometryNameReference, Named, Name, TopLevelGeometryType};
+use crate::parsing_helpers::names_and_references::{GeometryNameReference, Name, TopLevelGeometryType};
 use crate::parsing_helpers::resources::{Resource, ResourceType};
 use verification::Verify;
 use crate::gdtf_xml_scheme::geometries::{Geometries, GeometryItem, RawGeometries, TopLevelGeometry};

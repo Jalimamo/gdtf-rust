@@ -25,6 +25,7 @@ mod parsing_helpers;
 pub mod gdtf_share;
 
 pub use gdtf_file::{GdtfError, GdtfFile};
+pub use parsing_helpers::mode_channels::ChannelInstance;
 pub use parsing_helpers::resources::ResourceError;
 pub use parsing_helpers::verification::VerifyWarning;
 
@@ -39,7 +40,7 @@ pub mod data_types {
     };
     pub use crate::parsing_helpers::names_and_references::{
         GeometryNameReference, ModeMasterNodePath, ModeMasterObject, ModelReference, Name, NodePath, OptionalModelReference,
-        OptionalNodePath, ReferencedGeometries, ReferencedGeometry, TopLevelGeometryNameReference, TopLevelGeometryType,
+        OptionalNodePath, TopLevelGeometryNameReference, TopLevelGeometryType,
     };
     pub use crate::parsing_helpers::resources::{Model3DFile, Resource, RootPNG, TextureFile, WheelPNG};
     pub use crate::parsing_helpers::verification::InitAtVerification;

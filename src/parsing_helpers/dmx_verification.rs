@@ -2,42 +2,13 @@ use std::collections::HashSet;
 use std::fmt;
 use std::ops::RangeInclusive;
 use crate::gdtf_xml_scheme::dmx_modes::{ChannelFunction, DMXChannel, DMXMode, FunctionGap, LogicalChannel, ModeConditions};
-use crate::gdtf_xml_scheme::geometries::TopLevelGeometry;
-use crate::parsing_helpers::{max_dmx_value, DMXAddress, DmxValue, DMXBreak};
+use crate::parsing_helpers::{max_dmx_value, DmxValue};
 use crate::parsing_helpers::defaults::{default_mode_master_from, default_mode_master_to};
 use crate::parsing_helpers::verification::{InitAtVerification, VerifyWarning};
-use crate::parsing_helpers::names_and_references::{ModeMasterNodePath, Named, NodePath, ReferencedGeometry, TopLevelGeometryNameReference};
+use crate::parsing_helpers::names_and_references::{ModeMasterNodePath, Named, NodePath};
 
 impl DMXMode {
-    pub(crate) fn verify_channel<'a>(
-        channel: &'a DMXChannel, mode_geometry: &TopLevelGeometryNameReference, geometries: &Vec<TopLevelGeometry>,
-        dmx_offsets: &mut HashSet<(u32, DMXAddress)>, non_native_channels: &mut Vec<&'a DMXChannel>
-    ) -> Result<(), String> {
-
-        if channel.geometry.is_part_of(mode_geometry, geometries)
-            && let DMXBreak::Value(dmx_break) = channel.dmx_break
-        {
-            Self::insert_offsets(channel, dmx_break, dmx_offsets)?;
-        } else {
-            non_native_channels.push(channel);
-        }
-
-        Self::verify_logical_channels(channel)
-    }
-
-    fn insert_offsets(
-        channel: &DMXChannel, dmx_break: u32, dmx_offsets: &mut HashSet<(u32, DMXAddress)>
-    ) -> Result<(), String> {
-        for offset in &channel.offset {
-            if !dmx_offsets.insert((dmx_break, DMXAddress::from_u32(*offset))) {
-                return Err(format!("DMX offset {} occurs more than once", offset))
-            }
-        }
-
-        Ok(())
-    }
-
-    fn verify_logical_channels(channel: &DMXChannel) -> Result<(), String> {
+    pub(crate) fn verify_logical_channels(channel: &DMXChannel) -> Result<(), String> {
         let mut logical_channels = HashSet::new();
 
         for logical_channel in &channel.logical_channels {
@@ -49,37 +20,6 @@ impl DMXMode {
             }
         }
 
-        Ok(())
-    }
-
-    pub(crate) fn verify_referenced_channels(
-        channels: &[&DMXChannel], geometries: &[ReferencedGeometry],
-        dmx_offsets: &mut HashSet<(u32, DMXAddress)>
-    ) -> Result<(), String> {
-        for geometry in geometries {
-            for channel in channels.iter()
-                .filter(|channel|
-                    channel.geometry.eq(&geometry.geometry)
-                )
-            {
-                for reference in geometry.dmx_break.iter()
-                    .filter(|dmx_break|
-                        dmx_break.dmx_break.as_dmx_break() == channel.dmx_break
-                    )
-                {
-
-                    let dmx_break_value = reference.dmx_break.get_value();
-
-                    for channel_offset in &channel.offset {
-                        let offset = reference.dmx_offset + *channel_offset;
-                        if !dmx_offsets.insert((dmx_break_value, offset)) {
-                            return Err(format!("DMX offset {:?} occurs more than once", offset))
-                        }
-                    }
-                }
-
-            }
-        }
         Ok(())
     }
 }
