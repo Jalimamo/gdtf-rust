@@ -44,7 +44,7 @@ impl From<RawRevisions> for Revisions {
 }
 
 //Deviation: Some fixtures have more than one Revisions node. The verification warns about it.
-pub fn merge_revisions<'de, D>(deserializer: D) -> Result<Option<Revisions>, D::Error> where D: Deserializer<'de> {
+pub(crate) fn merge_revisions<'de, D>(deserializer: D) -> Result<Option<Revisions>, D::Error> where D: Deserializer<'de> {
     let blocks = Vec::<Revisions>::deserialize(deserializer)?;
 
     Ok(blocks.into_iter().reduce(|mut merged, block| {

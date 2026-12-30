@@ -41,7 +41,7 @@ pub struct Gdtf {
 
 impl Gdtf {
     /// Reads and parses the description.xml of a GDTF file, but doesn't verify it
-    pub fn from_archive(archive: &mut ZipArchive<Cursor<Bytes>>) -> Result<Self, ArchiveError> {
+    pub(crate) fn from_archive(archive: &mut ZipArchive<Cursor<Bytes>>) -> Result<Self, ArchiveError> {
         let Description { xml, has_wrong_checksum } = Description::read(archive)?;
         let gdtf = Self::from_xml(&xml).map_err(ArchiveError::InvalidXml)?;
 
@@ -49,7 +49,7 @@ impl Gdtf {
     }
 
     /// Parses the content of a description.xml. Unknown fields are collected instead of causing an error.
-    pub fn from_xml(xml: &str) -> Result<Self, serde_path_to_error::Error<DeError>> {
+    pub(crate) fn from_xml(xml: &str) -> Result<Self, serde_path_to_error::Error<DeError>> {
         let mut xml_deserializer = quick_xml::de::Deserializer::from_str(xml);
         let mut track = serde_path_to_error::Track::new();
         let deserializer = serde_path_to_error::Deserializer::new(&mut xml_deserializer, &mut track);
