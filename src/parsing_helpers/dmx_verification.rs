@@ -170,8 +170,8 @@ struct ModeContainer<'a> {
 }
 
 impl DMXChannel {
-    /// Resolution of the channel. Virtual channels have no offsets and always use 4 bytes, like in the GDTF Builder.
-    pub(crate) fn byte_count(&self) -> u8 {
+    /// Resolution of the channel in bytes. Virtual channels have no offsets and always use 4 bytes, like in the GDTF Builder.
+    pub fn byte_count(&self) -> u8 {
         match self.offset.0.len() {
             0 => 4,
             offsets => offsets as u8,

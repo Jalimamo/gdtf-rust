@@ -173,12 +173,12 @@ pub struct ChannelFunction {
 
 
     #[serde(rename = "@DMXProfile")]
-    dmx_profile: OptionalNodePath<DmxProfile>,
+    pub dmx_profile: OptionalNodePath<DmxProfile>,
     //The two following Attributes should be only used when dmx_profile is Some(..)
     #[serde(rename = "@Min", default)]
-    dmx_profile_min: InitAtVerification<Float>,
+    pub dmx_profile_min: InitAtVerification<Float>,
     #[serde(rename = "@Max", default)]
-    dmx_profile_max: InitAtVerification<Float>,
+    pub dmx_profile_max: InitAtVerification<Float>,
 
     #[serde(rename = "@CustomName", default)]
     pub custom_name: InitAtVerification<String>,

@@ -501,8 +501,10 @@ impl Named for DMXMode {
     fn name(&self) -> String {self.name.to_string()}
 }
 
-impl Named for DMXChannel {
-    fn name(&self) -> String {
+impl DMXChannel {
+    /// Geometry and attribute of the first logical channel, for example "Head_Pan". ModeMasters, relations and the
+    /// conditions of gaps use it to refer to the channel. Only channels without a function can share their name.
+    pub fn name(&self) -> String {
         let logical_channel_name = self.logical_channels.get(0)
             .as_ref().map(|logical_channel| logical_channel.attribute.to_string())
             .unwrap_or("".to_string());
@@ -510,6 +512,10 @@ impl Named for DMXChannel {
             "{}_{}", self.geometry.as_str(), logical_channel_name
         )
     }
+}
+
+impl Named for DMXChannel {
+    fn name(&self) -> String {DMXChannel::name(self)}
 }
 
 impl Named for LogicalChannel {
@@ -701,10 +707,6 @@ impl RelativeNodeStartData for DmxModeNodeRootData {
             .get_mut_from_type::<DMXMode>()    // 0: Gdtf, 1: FixtureType, 2: DMXModes, 3: DMXMode
             .map(|dmx_mode| dmx_mode.name.to_string());
 
-        if node_name.is_none() {
-            println!("PENIS")
-        }
-
         node_name.map_or(InvalidRoot, |x |Exists(DmxModeNodeRootData(x)))
     }
     fn prepend_to_path(self, path: &[String]) -> Vec<String> {
@@ -720,10 +722,6 @@ impl RelativeNodeStartData for AttributeNodeRootData {
         let node_name = roots
             .get_mut_from_type::<ChannelFunction>()
             .map(|channel_function| channel_function.attribute.to_string());
-
-        if node_name.is_none() {
-            println!("Vagina")
-        }
 
         node_name.map_or(InvalidRoot, |x |Exists(AttributeNodeRootData(x)))
     }

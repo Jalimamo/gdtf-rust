@@ -758,6 +758,13 @@ impl<'a> IntoIterator for &'a DMXOffset {
 #[derive(Debug, Clone, PartialEq, GdtfVerify)]
 pub struct HighlightValue(Option<DmxValue>);
 
+impl HighlightValue {
+    /// None, if the channel should keep its value while highlighting
+    pub fn value(&self) -> Option<&DmxValue> {
+        self.0.as_ref()
+    }
+}
+
 impl<'de> Deserialize<'de> for HighlightValue {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error> where D: Deserializer<'de> {
         let s = String::deserialize(deserializer)?;
