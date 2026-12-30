@@ -12,6 +12,9 @@ use serde::Deserialize;
 
 const API_URL: &str = "https://gdtf-share.com/apis/public";
 const TIMEOUT: Duration = Duration::from_secs(60);
+/// A shared account, which is meant to be used by everyone
+const PUBLIC_USER: &str = "Bugmenot";
+const PUBLIC_PASSWORD: &str = "1234567";
 
 /// A session at GDTF-Share. It can be used by multiple threads at the same time.
 pub struct GdtfShare {
@@ -22,6 +25,12 @@ pub struct GdtfShare {
 }
 
 impl GdtfShare {
+    /// Uses a public account, so no own account is needed. It is shared with all other users of this crate,
+    /// so `login` with an own account is more reliable.
+    pub fn login_public() -> Result<Self, ShareError> {
+        Self::login(PUBLIC_USER, PUBLIC_PASSWORD)
+    }
+
     pub fn login(user: &str, password: &str) -> Result<Self, ShareError> {
         let client = Client::builder().cookie_store(true).timeout(TIMEOUT).build()?;
         let share = Self {

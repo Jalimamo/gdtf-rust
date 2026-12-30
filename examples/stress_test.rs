@@ -92,7 +92,7 @@ fn download(share: &GdtfShare, fixture: &FixtureInfo) -> Option<Bytes> {
 }
 
 pub fn run_gdtf_api_stress_test() -> Result<(), Box<dyn Error>> {
-    let share = GdtfShare::login("Bugmenot", "1234567")?;
+    let share = GdtfShare::login_public()?;
     let fixtures: Vec<_> = share.list()?.iter().enumerate()
         .map(|(i, fixture)| FixtureInfo::new(i + 1, fixture))
         .collect();
