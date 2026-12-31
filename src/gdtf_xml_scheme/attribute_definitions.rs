@@ -5,11 +5,10 @@ use gdtf_derive::GdtfVerify;
 use crate::parsing_helpers::{
     ColorCie, Float, PhysicalUnit, SubPhysicalUnitType,
 };
-use crate::parsing_helpers::names_and_references::{Name, Named, NodePath, OptionalNodePath};
-use crate::parsing_helpers::verification::Verify;
+use crate::parsing_helpers::names_and_references::{Name, Named, OptionalNodePath};
+use crate::parsing_helpers::verification::{Verify, VerifySelf};
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 pub struct AttributeDefinitions {
     #[serde(rename = "ActivationGroups", default)]
     pub activation_groups: Option<ActivationGroups>,
@@ -22,7 +21,6 @@ pub struct AttributeDefinitions {
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 #[verify(uniqueness = activation_group)]
 pub struct ActivationGroups {
     #[serde(rename = "ActivationGroup", default)]
@@ -30,14 +28,12 @@ pub struct ActivationGroups {
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 pub struct ActivationGroup {
     #[serde(rename = "@Name")]
     pub name: Name,
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 #[verify(uniqueness = feature_group)]
 pub struct FeatureGroups {
     #[serde(rename = "FeatureGroup", default)]
@@ -45,7 +41,6 @@ pub struct FeatureGroups {
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 #[verify(uniqueness = features)]
 pub struct FeatureGroup {
     #[serde(rename = "@Name")]
@@ -59,22 +54,20 @@ pub struct FeatureGroup {
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 pub struct Feature {
     #[serde(rename = "@Name")]
     pub name: Name,
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
-#[verify(uniqueness = attributes)]
+#[verify(verify_self)]
 pub struct Attributes {
     #[serde(rename = "Attribute", default)]
     pub attributes: Vec<Attribute>,
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
+#[verify(verify_self)]
 pub struct Attribute {
     #[serde(rename = "@Name")]
     pub name: Name,
@@ -85,8 +78,9 @@ pub struct Attribute {
     #[serde(rename = "@ActivationGroup", default)]
     pub activation_group: OptionalNodePath<ActivationGroup>,
 
-    #[serde(rename = "@Feature")]
-    pub feature: NodePath<Feature>,
+    //Deviation: The feature is required, but some fixtures don't have it. The verification warns about it.
+    #[serde(rename = "@Feature", default)]
+    pub feature: OptionalNodePath<Feature>,
 
     #[serde(rename = "@MainAttribute", default)]
     pub main_attribute: OptionalNodePath<Attribute>,
@@ -104,7 +98,6 @@ pub struct Attribute {
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 pub struct SubPhysicalUnit {
     #[serde(rename = "@Type")]
     pub unit_type: SubPhysicalUnitType,

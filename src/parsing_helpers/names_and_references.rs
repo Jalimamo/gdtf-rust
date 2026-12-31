@@ -7,29 +7,30 @@ use bytes::Bytes;
 use serde::{Deserialize, Deserializer};
 use serde::de::IntoDeserializer;
 use zip::ZipArchive;
+use gdtf_derive::GdtfVerify;
 use crate::gdtf_xml_scheme::attribute_definitions::{ActivationGroup, Attribute, Feature, FeatureGroup, SubPhysicalUnit};
 use crate::gdtf_xml_scheme::dmx_modes::{ChannelFunction, DMXChannel, DMXMode, LogicalChannel};
 use crate::gdtf_xml_scheme::FixtureType;
-use crate::gdtf_xml_scheme::geometries::{GeometryItem, GeometryReference, GeometryReferenceDmxBreak, LaserChildren, WiringObjectChild};
+use crate::gdtf_xml_scheme::geometries::{GeometryItem, GeometryReferenceDmxBreak, TopLevelGeometry};
 use crate::gdtf_xml_scheme::models::{Model, Models};
 use crate::gdtf_xml_scheme::physical_descriptions::{ColorSpace, DmxProfile, Emitter, Filter, Gamut};
 use crate::gdtf_xml_scheme::wheels::Wheel;
-use crate::parsing_helpers::{is_invalid_but_gdtf_name_we_allow_it, is_valid_gdtf_name_char};
+use crate::parsing_helpers::{is_invalid_but_gdtf_name_we_allow_it, is_valid_gdtf_name_char, SemiUniqueBreak};
 use crate::parsing_helpers::names_and_references::PathResult::*;
 use crate::parsing_helpers::verification::{Verify, VerificationRoots, VerifyWarning};
-use crate::parsing_helpers::verification::VerifyWarning::{ConstraintIgnored, FallbackUsed, ProcessingSkipped};
+use crate::parsing_helpers::verification::VerifyWarning::{ConstraintIgnored, FallbackUsed};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Name(String);
 
 impl <'de> Deserialize<'de> for Name {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error> where D: Deserializer<'de> {
+        // Not trimmed, because NodePaths contain the exact name, including spaces at the end
         let s = String::deserialize(deserializer)?;
-        let trimmed = s.trim();
 
-        Self::new(trimmed).map_err(|_| serde::de::Error::custom(format!(
+        Self::new(&s).map_err(|_| serde::de::Error::custom(format!(
             "Invalid GDTF name: Contains restricted characters according to DIN SPEC 15800, Annex C. Got {}",
-            trimmed
+            s
         )))
     }
 }
@@ -70,23 +71,24 @@ impl Name {
     }
 }
 
+/// Refers to a model by its name
 #[derive(Debug, Clone, PartialEq)]
-pub struct ModelName(pub Name);
+pub struct ModelReference(pub Name);
 
-impl<'de> Deserialize<'de> for ModelName {
+impl<'de> Deserialize<'de> for ModelReference {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error> where D: Deserializer<'de> {
         let name = Name::deserialize(deserializer)?;
-        Ok(ModelName(name))
+        Ok(ModelReference(name))
     }
 }
 
-impl Display for ModelName {
+impl Display for ModelReference {
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
         write!(f, "{}", self.0)
     }
 }
 
-impl ModelName {
+impl ModelReference {
     pub fn as_str(&self) -> &str {
         self.0.as_str()
     }
@@ -96,33 +98,41 @@ impl ModelName {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GeometryName(pub Name);
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(transparent)]
+pub struct OptionalModelReference(pub Option<ModelReference>);
 
-impl<'de> Deserialize<'de> for GeometryName {
+/// Refers to any geometry by its name. Not to be confused with GeometryReference, which is a geometry itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GeometryNameReference(pub Name);
+
+impl<'de> Deserialize<'de> for GeometryNameReference {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error> where D: Deserializer<'de> {
         let name = Name::deserialize(deserializer)?;
-        Ok(GeometryName(name))
+        Ok(GeometryNameReference(name))
     }
 }
 
-impl Display for GeometryName {
+impl Display for GeometryNameReference {
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
         write!(f, "{}", self.0)
     }
 }
 
-impl GeometryName {
+impl GeometryNameReference {
     pub fn as_str(&self) -> &str {
         self.0.as_str()
     }
 
     pub fn from_geometry_item(item: &GeometryItem) -> Self {
-        GeometryName(Name(item.name()))
+        GeometryNameReference(Name(item.name()))
     }
 
-    pub fn get_this_geometry<'a>(&self, geometries: &'a [GeometryItem]) -> Option<&'a GeometryItem> {
-        Self::get_geometry(Box::new(geometries.iter()), self.as_str())
+    pub fn get_this_geometry<'a>(&self, geometries: &'a [TopLevelGeometry]) -> Option<&'a GeometryItem> {
+        Self::get_geometry(
+            geometries.iter().map(|g| &g.geometry),
+            self.as_str(),
+        )
     }
 
     fn get_geometry<'a>(mut geometries: impl Iterator<Item=&'a GeometryItem>, name: &str) -> Option<&'a GeometryItem> {
@@ -150,15 +160,9 @@ impl GeometryName {
             GeometryItem::MediaServerCamera(x) => Box::new(x.children.iter()),
             GeometryItem::MediaServerMaster(x) => Box::new(x.children.iter()),
             GeometryItem::Display(x) => Box::new(x.children.iter()),
-            GeometryItem::GeometryReference(_) => Box::new(std::iter::empty()),
-            GeometryItem::Laser(x) => Box::new(x.children.iter().filter_map(|c| match c {
-                LaserChildren::Protocol(_) => None,
-                LaserChildren::Geometry(y) => Some(y),
-            })),
-            GeometryItem::WiringObject(x) => Box::new(x.children.iter().filter_map(|c| match c {
-                WiringObjectChild::PinPatch(_) => None,
-                WiringObjectChild::Geometry(y) => Some(y),
-            })),
+            GeometryItem::GeometryReference(_) | GeometryItem::Unknown => Box::new(std::iter::empty()),
+            GeometryItem::Laser(x) => Box::new(x.children.iter()),
+            GeometryItem::WiringObject(x) => Box::new(x.children.iter()),
             GeometryItem::Inventory(x) => Box::new(x.children.iter()),
             GeometryItem::Structure(x) => Box::new(x.children.iter()),
             GeometryItem::Support(x) => Box::new(x.children.iter()),
@@ -166,175 +170,97 @@ impl GeometryName {
         }
     }
 
-    pub fn is_descendant_of(&self, parent: &TopLevelGeometryName, geometries: &[GeometryItem]) -> bool {
-        let Some(parent_geometry) = parent.get_this_geometry(geometries) else {
-            return false;
-        };
-
-        Self::contains_geometry(
-            Self::children(parent_geometry),
-            self.as_str(),
-        )
-    }
-
-    fn contains_geometry<'a>(mut geometries: impl Iterator<Item=&'a GeometryItem>, name: &str) -> bool {
-        geometries.any(|g| {
-            g.name() == name ||
-                Self::contains_geometry(
-                    Self::children(g),name
-                )
-        })
+    pub(super) fn children_mut(geometry: &mut GeometryItem) -> Option<&mut Vec<GeometryItem>> {
+        match geometry {
+            GeometryItem::Geometry(x) => Some(&mut x.children),
+            GeometryItem::Axis(x) => Some(&mut x.children),
+            GeometryItem::FilterBeam(x) => Some(&mut x.children),
+            GeometryItem::FilterColor(x) => Some(&mut x.children),
+            GeometryItem::FilterGobo(x) => Some(&mut x.children),
+            GeometryItem::FilterShaper(x) => Some(&mut x.children),
+            GeometryItem::Beam(x) => Some(&mut x.children),
+            GeometryItem::MediaServerLayer(x) => Some(&mut x.children),
+            GeometryItem::MediaServerCamera(x) => Some(&mut x.children),
+            GeometryItem::MediaServerMaster(x) => Some(&mut x.children),
+            GeometryItem::Display(x) => Some(&mut x.children),
+            GeometryItem::GeometryReference(_) | GeometryItem::Unknown => None,
+            GeometryItem::Laser(x) => Some(&mut x.children),
+            GeometryItem::WiringObject(x) => Some(&mut x.children),
+            GeometryItem::Inventory(x) => Some(&mut x.children),
+            GeometryItem::Structure(x) => Some(&mut x.children),
+            GeometryItem::Support(x) => Some(&mut x.children),
+            GeometryItem::Magnet(x) => Some(&mut x.children),
+        }
     }
 }
 
 
+/// Refers to a top level geometry by its name
 #[derive(Debug, Clone, PartialEq)]
-pub struct TopLevelGeometryName(pub(crate) Name);
+pub struct TopLevelGeometryNameReference(pub(crate) Name);
 
-impl<'de> Deserialize<'de> for TopLevelGeometryName {
+impl<'de> Deserialize<'de> for TopLevelGeometryNameReference {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error> where D: Deserializer<'de> {
         let name = Name::deserialize(deserializer)?;
-        Ok(TopLevelGeometryName(name))
+        Ok(TopLevelGeometryNameReference(name))
     }
 }
 
-impl Display for TopLevelGeometryName {
+impl Display for TopLevelGeometryNameReference {
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
         write!(f, "{}", self.0)
     }
 }
 
-impl TopLevelGeometryName {
+impl TopLevelGeometryNameReference {
     pub fn as_str(&self) -> &str {
         self.0.as_str()
     }
 
-    pub fn get_this_geometry<'a>(&self, geometries: &'a [GeometryItem]) -> Option<&'a GeometryItem> {
+    pub fn get_this_geometry<'a>(&self, geometries: &'a [TopLevelGeometry]) -> Option<&'a TopLevelGeometry> {
         geometries.iter().find(|geo|
-            geo.name() == self.as_str()
+            geo.geometry.name() == self.as_str()
         )
     }
-
-    pub fn get_referenced_geometries(&self, geometries: &[GeometryItem]) -> ReferencedGeometries {
-        let mut result = ReferencedGeometries::default();
-
-        let Some(top_level) = self.get_this_geometry(geometries) else {
-            unreachable!();
-        };
-
-        let mut visited = vec![self.clone()];
-
-        Self::visit_geometry(top_level, geometries, None, &mut visited, &mut result);
+}
 
 
-        result
-    }
+#[derive(Debug, Clone, Copy, Default, GdtfVerify)]
+pub enum TopLevelGeometryType {
+    #[default]
+    Unreferenced,
+    DMXMode,
+    GeometryReferenced,
+    DMXModeAndGeometryReferenced,
+}
 
-    fn visit_geometry(
-        geometry: &GeometryItem, all_geometries: &[GeometryItem], current_breaks: Option<&[GeometryReferenceDmxBreak]>,
-        visited: &mut Vec<TopLevelGeometryName>, result: &mut ReferencedGeometries
-    ) {
-        match geometry {
-            GeometryItem::GeometryReference(reference) => {
-                println!("{:?}", reference);
-                Self::visit_reference(
-                    reference, all_geometries, current_breaks, visited, result
-                );
-            }
-
-            _ => {
-                if let Some(current_breaks) = current_breaks {
-                    result.geometries.push(ReferencedGeometry{
-                        geometry: GeometryName::from_geometry_item(geometry),
-                        dmx_break: current_breaks.to_vec(),
-                    });
-                }
-
-                for child in GeometryName::children(geometry) {
-                    Self::visit_geometry(child, all_geometries, current_breaks, visited, result);
-                }
-            }
+impl TopLevelGeometryType {
+    pub fn add_dmx(&mut self) {
+        match self {
+            Self::Unreferenced => {
+                *self = Self::DMXMode
+            },
+            Self::GeometryReferenced => {
+                *self = Self::DMXModeAndGeometryReferenced
+            },
+            Self::DMXMode | Self::DMXModeAndGeometryReferenced=> {},
         }
     }
 
-    fn visit_reference(
-        reference: &GeometryReference, all_geometries: &[GeometryItem],
-        current_breaks: Option<&[GeometryReferenceDmxBreak]>, visited: &mut Vec<TopLevelGeometryName>,
-        result: &mut ReferencedGeometries
-    ) {
-
-        if visited.contains(&reference.geometry) {
-            result.warnings.push(ProcessingSkipped(format!(
-                "Circular GeometryReference detected: '{}'.",
-                reference.geometry,
-            )));
-
-            return;
-        }
-
-        let Some(referenced_geometry) = reference.geometry.get_this_geometry(all_geometries) else {
-            unreachable!();
-        };
-
-        let combined_breaks = combine_breaks(
-            current_breaks, &reference.dmx_break, &mut result.warnings
-        );
-
-        visited.push(reference.geometry.clone());
-
-        Self::visit_geometry(referenced_geometry, all_geometries, Some(&combined_breaks), visited, result);
-
-        visited.pop();
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct ReferencedGeometry {
-    pub geometry: GeometryName,
-    pub dmx_break: Vec<GeometryReferenceDmxBreak>,
-}
-
-pub struct ReferencedGeometries {
-    pub geometries: Vec<ReferencedGeometry>,
-    pub warnings: Vec<VerifyWarning>,
-}
-
-impl Default for ReferencedGeometries {
-    fn default() -> Self {
-        Self {
-            geometries: Vec::new(),
-            warnings: Vec::new(),
+    pub fn add_geometry_referenced(&mut self) {
+        match self {
+            Self::Unreferenced => {
+                *self = Self::GeometryReferenced
+            },
+            Self::DMXMode => {
+                *self = Self::DMXModeAndGeometryReferenced
+            },
+            Self::GeometryReferenced | Self::DMXModeAndGeometryReferenced=> {},
         }
     }
 }
 
-impl Display for ReferencedGeometries {
-    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
-        for geometry in &self.geometries {
-            writeln!(f, "Geometry: {}", geometry.geometry)?;
-
-            for dmx_break in &geometry.dmx_break {
-                writeln!(f,
-                         "  DMX break {:?}: Offset {:?}",
-                         dmx_break.dmx_break,
-                         dmx_break.dmx_offset
-                )?;
-            }
-        }
-
-        if !self.warnings.is_empty() {
-            writeln!(f, "Warnings:")?;
-
-            for warning in &self.warnings {
-                writeln!(f, "   - {}", warning)?;
-            }
-        }
-
-        Ok(())
-    }
-}
-
-fn combine_breaks(
+pub(crate) fn combine_breaks(
     old: Option<&[GeometryReferenceDmxBreak]>, new: &[GeometryReferenceDmxBreak], warnings: &mut Vec<VerifyWarning>
 ) -> Vec<GeometryReferenceDmxBreak> {
 
@@ -346,7 +272,10 @@ fn combine_breaks(
 
     for new_break in new {
         let Some(old_break) = old.iter().find(|old_break| {
-            old_break.dmx_break == new_break.dmx_break
+            match (&old_break.dmx_break, &new_break.dmx_break) {
+                (SemiUniqueBreak::Overwrite(_), SemiUniqueBreak::Overwrite(_)) => true,
+                _ => old_break.dmx_break == new_break.dmx_break,
+            }
         }) else {
             warnings.push(FallbackUsed(format!(
                 "DMX Break {} with Offset {:?} was ignored, because there was no matching Break in previous Reference",
@@ -409,8 +338,8 @@ impl Named for Model {
     fn name(&self) -> String {self.name.to_string()}
 }
 
-impl Named for GeometryItem {
-    fn name(&self) -> String {
+impl GeometryItem {
+    pub fn name(&self) -> String {
         match self {
             GeometryItem::Geometry(x) => x.name.to_string(),
             GeometryItem::Axis(x) => x.name.to_string(),
@@ -430,16 +359,23 @@ impl Named for GeometryItem {
             GeometryItem::Structure(x) => x.name.to_string(),
             GeometryItem::Support(x) => x.name.to_string(),
             GeometryItem::Magnet(x) => x.name.to_string(),
+            GeometryItem::Unknown => String::new(),
         }
     }
+}
+
+impl Named for GeometryItem {
+    fn name(&self) -> String {GeometryItem::name(self)}
 }
 
 impl Named for DMXMode {
     fn name(&self) -> String {self.name.to_string()}
 }
 
-impl Named for DMXChannel {
-    fn name(&self) -> String {
+impl DMXChannel {
+    /// Geometry and attribute of the first logical channel, for example "Head_Pan". ModeMasters, relations and the
+    /// conditions of gaps use it to refer to the channel. Only channels without a function can share their name.
+    pub fn name(&self) -> String {
         let logical_channel_name = self.logical_channels.get(0)
             .as_ref().map(|logical_channel| logical_channel.attribute.to_string())
             .unwrap_or("".to_string());
@@ -447,6 +383,10 @@ impl Named for DMXChannel {
             "{}_{}", self.geometry.as_str(), logical_channel_name
         )
     }
+}
+
+impl Named for DMXChannel {
+    fn name(&self) -> String {DMXChannel::name(self)}
 }
 
 impl Named for LogicalChannel {
@@ -471,54 +411,81 @@ impl Named for GeometryReferenceDmxBreak {
     fn name(&self) -> String {self.dmx_break.to_string()}
 }
 
+/// Refers to another node by the names on the way to it, for example "Head_Dimmer.Dimmer.Dimmer 1". Use `resolve` to get
+/// the node.
 #[derive(Debug, Clone, PartialEq)]
-pub struct NodePath<T: Verify>(pub Vec<String>, PhantomData<T>);
+pub struct NodePath<T: Verify> {
+    pub names: Vec<String>,
+    /// Name of the node in which the path starts, for example the DMXMode. Set by the verification, None if the path
+    /// starts in the FixtureType.
+    root: Option<String>,
+    target: PhantomData<T>,
+}
 
 impl<'de, T: Verify> Deserialize<'de> for NodePath<T> {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error> where D: Deserializer<'de> {
         let s = String::deserialize(deserializer)?;
-        let path = s.split('.').map(|p| p.to_string()).collect();
-        Ok(NodePath(path, PhantomData))
+        Ok(NodePath::new(s.split('.').map(|p| p.to_string()).collect()))
     }
 }
 
-impl<T: Verify> NodePath<T> where FixtureType: ResolveNodePath<T> {
-    pub fn get<'a>(
-        &self, fixture_type: &'a FixtureType, root_data: <FixtureType as ResolveNodePath<T>>::RootData
-    ) -> PathResult<&'a T> {
-        let path = root_data.prepend_to_path(&self.0);
+impl<T: Verify> NodePath<T> {
+    pub(crate) fn new(names: Vec<String>) -> Self {
+        NodePath { names, root: None, target: PhantomData }
+    }
+}
 
-        fixture_type.resolve_path(&path)
+#[allow(private_bounds)]
+impl<T: Verify> NodePath<T> where FixtureType: ResolveNodePath<T> {
+    /// The node the path refers to. `fixture_type` has to be the one that contains the path.
+    pub fn resolve<'a>(&self, fixture_type: &'a FixtureType) -> Option<&'a T> {
+        match self.find(fixture_type) {
+            Exists(node) => Some(node),
+            _ => None,
+        }
     }
 
-    pub fn get_from_roots<'a>(&self, roots: &'a mut VerificationRoots) -> PathResult<&'a T> {
-        let root_data = match <<FixtureType as ResolveNodePath<T>>::RootData>::from_roots(roots) {
-            Exists(data) => data,
-            PathWrong => return PathWrong,
-            Missing => return Missing,
-            InvalidRoot => return InvalidRoot,
+    fn find<'a>(&self, fixture_type: &'a FixtureType) -> PathResult<&'a T> {
+        let absolute_path: Vec<String> = self.root.iter().chain(&self.names).cloned().collect();
+
+        fixture_type.resolve_path(&absolute_path)
+    }
+
+    /// Remembers where the path starts, so that `resolve` works after the verification
+    pub(crate) fn find_from_roots<'a>(&mut self, roots: &'a mut VerificationRoots) -> PathResult<&'a T> {
+        self.root = match <FixtureType as ResolveNodePath<T>>::root_name(roots) {
+            Exists(name) => name,
+            _ => return InvalidRoot,
         };
 
-        let Some(fixture_type) = roots.get_mut_from_type::<FixtureType>() else {
+        match roots.get_mut_from_type::<FixtureType>() {
+            Some(fixture_type) => self.find(fixture_type),
+            None => InvalidRoot,
+        }
+    }
 
-            println!("DILDO");
-
-            return InvalidRoot;
-        };
-
-        self.get(fixture_type, root_data)
+    pub(crate) fn is_resolvable(&self, roots: &mut VerificationRoots) -> bool {
+        matches!(Self::new(self.names.clone()).find_from_roots(roots), Exists(_))
     }
 }
 
 impl<T: Verify> Display for NodePath<T> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f,"{}",self.0.join("."))
+        write!(f,"{}",self.names.join("."))
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(transparent)]
 pub struct OptionalNodePath<T: Verify>(pub Option<NodePath<T>>);
+
+#[allow(private_bounds)]
+impl<T: Verify> OptionalNodePath<T> where FixtureType: ResolveNodePath<T> {
+    /// Like `NodePath::resolve`. None, if there is no path.
+    pub fn resolve<'a>(&self, fixture_type: &'a FixtureType) -> Option<&'a T> {
+        self.0.as_ref()?.resolve(fixture_type)
+    }
+}
 
 impl<T: Verify> Default for OptionalNodePath<T> {
     fn default() -> Self {
@@ -543,15 +510,20 @@ pub enum ModeMasterNodePath {
     Inactive
 }
 
+/// The node a `ModeMasterNodePath` refers to
+#[derive(Debug, Clone, Copy)]
 pub enum ModeMasterObject<'a> {
     DMXChannel(&'a DMXChannel),
     ChannelFunction(&'a ChannelFunction),
-    Inactive
 }
 
 impl<'de> Deserialize<'de> for ModeMasterNodePath {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error> where D: Deserializer<'de> {
         let s = String::deserialize(deserializer)?;
+        if s.trim().is_empty() {
+            return Ok(ModeMasterNodePath::Inactive);
+        }
+
         match s.split('.').count() {
             1 => {
                 let path = NodePath::<DMXChannel>::deserialize(s.into_deserializer())?;
@@ -561,23 +533,32 @@ impl<'de> Deserialize<'de> for ModeMasterNodePath {
                 let path = NodePath::<ChannelFunction>::deserialize(s.into_deserializer())?;
                 Ok(ModeMasterNodePath::ToChannelFunction(path))
             },
-            _ => Ok(ModeMasterNodePath::Inactive)
+            _ => Err(serde::de::Error::custom(format!(
+                "Invalid ModeMaster '{}': Must be a path to a DMXChannel or a ChannelFunction", s
+            )))
         }
     }
 }
 
 impl ModeMasterNodePath {
-    pub fn get<'a>(&self, roots: &'a mut VerificationRoots) -> PathResult<ModeMasterObject<'a>> {
+    /// Like `NodePath::resolve`. None, if there is no ModeMaster.
+    pub fn resolve<'a>(&self, fixture_type: &'a FixtureType) -> Option<ModeMasterObject<'a>> {
         match self {
-            Self::ToDMXChannel(path) =>
-                path.get_from_roots(roots).map(ModeMasterObject::DMXChannel),
-            Self::ToChannelFunction(path) =>
-                path.get_from_roots(roots).map(ModeMasterObject::ChannelFunction),
-            Self::Inactive =>
-                Exists(ModeMasterObject::Inactive),
+            Self::ToDMXChannel(path) => path.resolve(fixture_type).map(ModeMasterObject::DMXChannel),
+            Self::ToChannelFunction(path) => path.resolve(fixture_type).map(ModeMasterObject::ChannelFunction),
+            Self::Inactive => None,
         }
     }
-    
+
+    /// Name of the DMXChannel, even if the ModeMaster is a channel function
+    pub fn channel_name(&self) -> Option<&String> {
+        match self {
+            Self::ToDMXChannel(path) => path.names.first(),
+            Self::ToChannelFunction(path) => path.names.first(),
+            Self::Inactive => None,
+        }
+    }
+
     pub fn path_string(&self) -> String {
         match self {
             Self::ToDMXChannel(path) => path.to_string(),
@@ -590,68 +571,25 @@ impl ModeMasterNodePath {
 
 
 
-pub trait ResolveNodePath<T: Verify> {
-    type RootData:RelativeNodeStartData;
+pub(crate) trait ResolveNodePath<T: Verify> {
+    /// Name of the node in which the paths start, None for the FixtureType. It is the first name for `resolve_path`.
+    fn root_name(_roots: &mut VerificationRoots) -> PathResult<Option<String>> {
+        Exists(None)
+    }
     fn resolve_path(&self, path: &[String]) -> PathResult<&T>;
 }
 
-pub trait RelativeNodeStartData: Sized {
-    fn from_roots(roots: &mut VerificationRoots) -> PathResult<Self>;
-    fn prepend_to_path(self, path: &[String]) -> Vec<String>;
-}
-pub struct NoNodeRootData;
-impl RelativeNodeStartData for NoNodeRootData {
-    fn from_roots(_: &mut VerificationRoots) -> PathResult<Self> {
-        Exists(NoNodeRootData)
-    }
-    fn prepend_to_path(self, path: &[String]) -> Vec<String> {
-        path.to_vec()
-    }
+fn mode_name(roots: &mut VerificationRoots) -> PathResult<Option<String>> {
+    roots.get_mut_from_type::<DMXMode>()
+        .map_or(InvalidRoot, |mode| Exists(Some(mode.name.to_string())))
 }
 
-pub struct DmxModeNodeRootData(String);
-impl RelativeNodeStartData for DmxModeNodeRootData {
-    fn from_roots(roots: &mut VerificationRoots) -> PathResult<Self> {
-        let node_name = roots
-            .get_mut_from_type::<DMXMode>()    // 0: Gdtf, 1: FixtureType, 2: DMXModes, 3: DMXMode
-            .map(|dmx_mode| dmx_mode.name.to_string());
-
-        if node_name.is_none() {
-            println!("PENIS")
-        }
-
-        node_name.map_or(InvalidRoot, |x |Exists(DmxModeNodeRootData(x)))
-    }
-    fn prepend_to_path(self, path: &[String]) -> Vec<String> {
-        let mut result = vec![self.0];
-        result.extend_from_slice(path);
-        result
-    }
+fn attribute_name(roots: &mut VerificationRoots) -> PathResult<Option<String>> {
+    roots.get_mut_from_type::<ChannelFunction>()
+        .map_or(InvalidRoot, |function| Exists(Some(function.attribute.to_string())))
 }
-
-pub struct AttributeNodeRootData(String);
-impl RelativeNodeStartData for AttributeNodeRootData {
-    fn from_roots(roots: &mut VerificationRoots) -> PathResult<Self> {
-        let node_name = roots
-            .get_mut_from_type::<ChannelFunction>()
-            .map(|channel_function| channel_function.attribute.to_string());
-
-        if node_name.is_none() {
-            println!("Vagina")
-        }
-
-        node_name.map_or(InvalidRoot, |x |Exists(AttributeNodeRootData(x)))
-    }
-    fn prepend_to_path(self, path: &[String]) -> Vec<String> {
-        let mut result = vec![self.0];
-        result.extend_from_slice(path);
-        result
-    }
-}
-
 
 impl ResolveNodePath<ActivationGroup> for FixtureType {
-    type RootData = NoNodeRootData;
     fn resolve_path(&self, path: &[String]) -> PathResult<&ActivationGroup> {
         let [target_name] = path else {
             return PathWrong
@@ -667,7 +605,6 @@ impl ResolveNodePath<ActivationGroup> for FixtureType {
 }
 
 impl ResolveNodePath<Feature> for FixtureType {
-    type RootData = NoNodeRootData;
     fn resolve_path(&self, path: &[String]) -> PathResult<&Feature> {
         let [target_group, target_feature] = path else {
             return PathWrong
@@ -683,7 +620,6 @@ impl ResolveNodePath<Feature> for FixtureType {
 }
 
 impl ResolveNodePath<Attribute> for FixtureType {
-    type RootData = NoNodeRootData;
     fn resolve_path(&self, path: &[String]) -> PathResult<&Attribute> {
         let [target_name] = path else {
             return PathWrong
@@ -697,7 +633,6 @@ impl ResolveNodePath<Attribute> for FixtureType {
 }
 
 impl ResolveNodePath<Filter> for FixtureType {
-    type RootData = NoNodeRootData;
     fn resolve_path(&self, path: &[String]) -> PathResult<&Filter> {
         let [target_name] = path else {
             return PathWrong
@@ -713,7 +648,6 @@ impl ResolveNodePath<Filter> for FixtureType {
 }
 
 impl ResolveNodePath<Emitter> for FixtureType {
-    type RootData = NoNodeRootData;
     fn resolve_path(&self, path: &[String]) -> PathResult<&Emitter> {
         let [target_name] = path else {
             return PathWrong
@@ -729,7 +663,9 @@ impl ResolveNodePath<Emitter> for FixtureType {
 }
 
 impl ResolveNodePath<ChannelFunction> for FixtureType {
-    type RootData = DmxModeNodeRootData;
+    fn root_name(roots: &mut VerificationRoots) -> PathResult<Option<String>> {
+        mode_name(roots)
+    }
     fn resolve_path(&self, path: &[String]) -> PathResult<&ChannelFunction> {
         let [
         target_dmx_mode,
@@ -755,7 +691,6 @@ impl ResolveNodePath<ChannelFunction> for FixtureType {
 }
 
 impl ResolveNodePath<Wheel> for FixtureType {
-    type RootData = NoNodeRootData;
     fn resolve_path(&self, path: &[String]) -> PathResult<&Wheel> {
         let [target_name] = path else {
             return PathWrong
@@ -770,7 +705,6 @@ impl ResolveNodePath<Wheel> for FixtureType {
 }
 
 impl ResolveNodePath<ColorSpace> for FixtureType {
-    type RootData = NoNodeRootData;
     fn resolve_path(&self, path: &[String]) -> PathResult<&ColorSpace> {
         let [target_name] = path else {
             return PathWrong
@@ -790,7 +724,6 @@ impl ResolveNodePath<ColorSpace> for FixtureType {
 }
 
 impl ResolveNodePath<Gamut> for FixtureType {
-    type RootData = NoNodeRootData;
     fn resolve_path(&self, path: &[String]) -> PathResult<&Gamut> {
         let [target_name] = path else {
             return PathWrong
@@ -806,7 +739,9 @@ impl ResolveNodePath<Gamut> for FixtureType {
 }
 
 impl ResolveNodePath<DMXChannel> for FixtureType {
-    type RootData = DmxModeNodeRootData;
+    fn root_name(roots: &mut VerificationRoots) -> PathResult<Option<String>> {
+        mode_name(roots)
+    }
     fn resolve_path(&self, path: &[String]) -> PathResult<&DMXChannel> {
         let [
         target_dmx_mode,
@@ -825,7 +760,6 @@ impl ResolveNodePath<DMXChannel> for FixtureType {
 }
 
 impl ResolveNodePath<DmxProfile> for FixtureType {
-    type RootData = NoNodeRootData;
     fn resolve_path(&self, path: &[String]) -> PathResult<&DmxProfile> {
         let [target_name] = path else {
             return PathWrong
@@ -841,7 +775,9 @@ impl ResolveNodePath<DmxProfile> for FixtureType {
 }
 
 impl ResolveNodePath<SubPhysicalUnit> for FixtureType {
-    type RootData = AttributeNodeRootData;
+    fn root_name(roots: &mut VerificationRoots) -> PathResult<Option<String>> {
+        attribute_name(roots)
+    }
     fn resolve_path(&self, path: &[String]) -> PathResult<&SubPhysicalUnit> {
         let [attribute_name, target_name] = path else {
             return PathWrong
@@ -857,7 +793,6 @@ impl ResolveNodePath<SubPhysicalUnit> for FixtureType {
 }
 
 impl ResolveNodePath<DMXMode> for FixtureType {
-    type RootData = NoNodeRootData;
     fn resolve_path(&self, path: &[String]) -> PathResult<&DMXMode> {
         let [target_name] = path else {
             return PathWrong
@@ -871,20 +806,9 @@ impl ResolveNodePath<DMXMode> for FixtureType {
 }
 
 
-pub enum PathResult<T> {
+pub(crate) enum PathResult<T> {
     Exists(T),
     PathWrong,
     Missing,
     InvalidRoot
-}
-
-impl<T> PathResult<T> {
-    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> PathResult<U> {
-        match self {
-            Exists(u) => Exists(f(u)),
-            PathWrong => PathWrong,
-            Missing => Missing,
-            InvalidRoot => InvalidRoot,
-        }
-    }
 }

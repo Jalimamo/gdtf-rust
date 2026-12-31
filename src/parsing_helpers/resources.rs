@@ -1,3 +1,5 @@
+use std::error::Error;
+use std::fmt::{self, Display, Formatter};
 use std::io::{Cursor, Read};
 use std::marker::PhantomData;
 use bytes::Bytes;
@@ -109,7 +111,19 @@ fn get_archived_files(archive: &mut ZipArchive<Cursor<Bytes>>, candidates: &[Str
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
 pub enum ResourceError {
     UnzipError(String),
     NoFileFoundError,
 }
+
+impl Display for ResourceError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            UnzipError(reason) => write!(f, "Can't unzip the file: {}", reason),
+            NoFileFoundError => write!(f, "The archive doesn't contain the file"),
+        }
+    }
+}
+
+impl Error for ResourceError {}

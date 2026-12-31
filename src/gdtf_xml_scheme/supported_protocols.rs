@@ -4,12 +4,11 @@ use std::io::Cursor;
 use gdtf_derive::GdtfVerify;
 use crate::parsing_helpers::{deserialize_hex, Uint};
 use crate::parsing_helpers::names_and_references::NodePath;
-use crate::parsing_helpers::verification::Verify;
+use crate::parsing_helpers::verification::{Verify, VerifySelf};
 use crate::gdtf_xml_scheme::dmx_modes::DMXMode;
 
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 pub struct Protocols {
     #[serde(rename = "FTRDM", default)]
     pub rdm: Option<RDMProtocol>,
@@ -26,7 +25,6 @@ pub struct Protocols {
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 pub struct RDMProtocol {
     #[serde(rename = "@ManufacturerID", deserialize_with = "deserialize_hex")]
     pub manufacturer_id: u64,
@@ -38,7 +36,7 @@ pub struct RDMProtocol {
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
+#[verify(verify_self)]
 pub struct RDMSoftwareVersionID {
     #[serde(rename = "@Value", deserialize_with = "deserialize_hex")]
     pub value: u64,
@@ -48,7 +46,6 @@ pub struct RDMSoftwareVersionID {
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 pub struct RDMDMXPersonality {
     #[serde(rename = "@Value", deserialize_with = "deserialize_hex")]
     pub value: u64,
@@ -57,14 +54,12 @@ pub struct RDMDMXPersonality {
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 pub struct ArtNetProtocol {
     #[serde(rename = "Map")]
     maps: Vec<ProtocolMap>,
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 pub struct ProtocolMap {
     #[serde(rename = "@Key")]
     pub key: Uint,
@@ -73,26 +68,22 @@ pub struct ProtocolMap {
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 pub struct SACNProtocol {
     #[serde(rename = "Map")]
     maps: Vec<ProtocolMap>,
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 pub struct PosiStageNetProtocol {
     // Unused, but I wanted to parse it anyway
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 pub struct OpenSoundControlProtocol {
     // Unused, but I wanted to parse it anyway
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 pub struct CITPProtocol {
     // Unused, but I wanted to parse it anyway
 }

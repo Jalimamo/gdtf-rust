@@ -6,11 +6,10 @@ use crate::parsing_helpers::{ArrayOf2Float, ColorCie, Float, Rotation};
 use crate::parsing_helpers::defaults::default_color_cie;
 use crate::parsing_helpers::names_and_references::{Name, OptionalNodePath, Named};
 use crate::parsing_helpers::resources::{Resource, WheelPNG};
-use crate::parsing_helpers::verification::{Verify};
+use crate::parsing_helpers::verification::{Verify, VerifySelf};
 use crate::gdtf_xml_scheme::physical_descriptions::Filter;
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 #[verify(uniqueness = wheels)]
 pub struct Wheels {
     #[serde(rename = "Wheel", default)]
@@ -18,7 +17,6 @@ pub struct Wheels {
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 pub struct Wheel {
     #[serde(rename = "@Name")]
     pub name: Name,
@@ -28,7 +26,7 @@ pub struct Wheel {
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
+#[verify(verify_self)]
 pub struct WheelSlot {
     #[serde(rename = "@Name")]
     pub name: Name,
@@ -50,17 +48,16 @@ pub struct WheelSlot {
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
+#[verify(verify_self)]
 pub struct PrismFacet {
     #[serde(rename = "@Color", default = "default_color_cie")]
-    color: ColorCie,
+    pub(crate) color: ColorCie,
 
     #[serde(rename = "@Rotation")]
     rotation: Rotation,
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 pub struct AnimationSystem {
     #[serde(rename = "@P1")]
     p1: ArrayOf2Float,

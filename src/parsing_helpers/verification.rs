@@ -88,6 +88,13 @@ pub enum InitAtVerification<T> {
 
 impl<T> InitAtVerification<T> {
 
+    pub fn value(&self) -> Option<&T> {
+        match self {
+            Unverified(val) | Verified(val) => Some(val),
+            Unspecified | Unused => None,
+        }
+    }
+
     fn is_unspecified(&self) -> bool {
         matches!(self, Unspecified)
     }
@@ -111,25 +118,15 @@ impl<T> InitAtVerification<T> {
     }
 
     fn verify_or_default(&mut self, default: T) -> &T {
+        self.make_verified();
+
+        if !matches!(self, Verified(_)) {
+            *self = Verified(default);
+        }
+
         match self {
-            Unverified(val) => val,
             Verified(val) => val,
-            Unspecified => {
-                *self = Verified(default);
-
-                match self {
-                    Verified(val) => val,
-                    _ => unreachable!(),
-                }
-            }
-            Unused => {
-                *self = Verified(default);
-
-                match self {
-                    Verified(val) => val,
-                    _ => unreachable!(),
-                }
-            }
+            _ => unreachable!(),
         }
     }
 }

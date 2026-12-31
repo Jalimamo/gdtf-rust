@@ -3,21 +3,19 @@ use zip::ZipArchive;
 use std::io::Cursor;
 use gdtf_derive::GdtfVerify;
 use crate::parsing_helpers::{empty_resource_as_none, Float, PrimitiveModelType};
-use crate::parsing_helpers::names_and_references::{Name, Named};
+use crate::parsing_helpers::names_and_references::Name;
 use crate::parsing_helpers::resources::{Resource, Model3DFile};
-use crate::parsing_helpers::verification::Verify;
+use crate::parsing_helpers::verification::{Verify, VerifySelf};
 
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
-#[verify(uniqueness = models)]
+#[verify(verify_self)]
 pub struct Models {
     #[serde(rename = "Model", default)]
     pub models: Vec<Model>
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 pub struct Model {
     #[serde(rename = "@Name")]
     pub name: Name,

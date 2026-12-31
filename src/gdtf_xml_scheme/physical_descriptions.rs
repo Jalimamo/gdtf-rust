@@ -14,7 +14,6 @@ use crate::parsing_helpers::verification::{Verify, VerifySelf};
 
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 #[verify(verify_self)]
 pub struct PhysicalDescriptions {
     #[serde(rename = "Emitters", default)]
@@ -46,7 +45,6 @@ pub struct PhysicalDescriptions {
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 #[verify(uniqueness = emitters)]
 pub struct Emitters {
     #[serde(rename = "Emitter", default)]
@@ -54,7 +52,6 @@ pub struct Emitters {
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 #[verify(verify_self)]
 pub struct Emitter {
     #[serde(rename = "@Name")]
@@ -74,7 +71,6 @@ pub struct Emitter {
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 #[verify(uniqueness = filters)]
 pub struct Filters {
     #[serde(rename = "Filter", default)]
@@ -82,7 +78,6 @@ pub struct Filters {
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 #[verify(verify_self)]
 pub struct Filter {
     #[serde(rename = "@Name")]
@@ -97,7 +92,6 @@ pub struct Filter {
 
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 pub struct Measurement {
     // Should be bigger than 0 for additive color mixing
     #[serde(rename = "@Physical")]
@@ -120,7 +114,6 @@ pub struct Measurement {
 
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 pub struct MeasurementPoint {
     #[serde(rename = "@WaveLength")]
     pub wave_length: Float,
@@ -131,7 +124,6 @@ pub struct MeasurementPoint {
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
 
-#[serde(deny_unknown_fields)]
 pub struct ColorSpaces {
     #[serde(rename = "ColorSpace", default)]
     pub color_spaces: Vec<ColorSpace>,
@@ -189,7 +181,6 @@ pub enum OtherColorSpaceMode {
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 #[verify(uniqueness = gamuts)]
 pub struct Gamuts {
     #[serde(rename = "Gamut", default)]
@@ -197,7 +188,6 @@ pub struct Gamuts {
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 pub struct Gamut {
     #[serde(rename = "@Name")]
     pub name: Name,
@@ -207,7 +197,6 @@ pub struct Gamut {
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 #[verify(uniqueness = profiles)]
 pub struct DmxProfiles {
     #[serde(rename = "DMXProfile", default)]
@@ -215,7 +204,6 @@ pub struct DmxProfiles {
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 pub struct DmxProfile {
     #[serde(rename = "@Name")]
     pub name: Name,
@@ -225,7 +213,6 @@ pub struct DmxProfile {
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 pub struct DmxProfilePoint {
     #[serde(rename = "@DMXPercentage", default)]
     pub dmx_percentage: Percentage,
@@ -245,14 +232,12 @@ pub struct DmxProfilePoint {
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
 
-#[serde(deny_unknown_fields)]
 pub struct CRIs {
     #[serde(rename = "CRIGroup", default)]
     pub cri_groups: Vec<CRIGroup>
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 pub struct CRIGroup {
     #[serde(rename = "@ColorTemperature", default = "default_color_temperature")]
     pub color_temperature: Float,
@@ -262,7 +247,6 @@ pub struct CRIGroup {
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 pub struct CRI {
     #[serde(rename = "@CES", default)]
     pub ces: Ces,
@@ -272,14 +256,12 @@ pub struct CRI {
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 pub struct Connectors {
     #[serde(rename = "Connector", default)]
     pub connectors: Vec<Connector>
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 pub struct Connector {
     #[serde(rename = "@Name")]
     pub name: Name,
@@ -298,7 +280,6 @@ pub struct Connector {
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 pub struct Properties {
     #[serde(rename = "OperatingTemperature", default)]
     pub  operating_temperature: Option<OperatingTemperature>,
@@ -314,7 +295,6 @@ pub struct Properties {
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 pub struct OperatingTemperature {
     #[serde(rename = "@Low", default = "default_low_operating_temperature")]
     pub low: Float,
@@ -324,7 +304,6 @@ pub struct OperatingTemperature {
 }
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
-#[serde(deny_unknown_fields)]
 pub struct Weight {
     #[serde(rename = "@Value", default = "default_weight")]
     pub  weight: Float,
@@ -338,7 +317,6 @@ pub struct PowerConsumption {
 
 #[derive(Debug, Clone, Deserialize, GdtfVerify)]
 
-#[serde(deny_unknown_fields)]
 pub struct LegHeight {
     #[serde(rename = "@Value", default = "default_leg_height")]
     pub leg_height: Float,

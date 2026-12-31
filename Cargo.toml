@@ -2,15 +2,28 @@
 name = "xml-test"
 version = "0.1.0"
 edition = "2024"
+# Downloads all fixtures of GDTF-Share, which is only useful for the development of this crate
+exclude = ["examples/stress_test.rs"]
+
+[features]
+# Lists and downloads the fixtures of GDTF-Share
+gdtf-share = ["dep:reqwest"]
+
+[[example]]
+name = "stress_test"
+required-features = ["gdtf-share"]
 
 [dependencies]
 serde = { version = "1.0.229", features = ["derive"] }
-quick-xml = { version = "0.41.0", features = ["serialize"] }
+quick-xml = { version = "0.41.0", features = ["serialize", "overlapped-lists"] }
 chrono = "0.4"
 arrayvec = "0.7.8"
 serde_path_to_error = "0.1.20"
-reqwest = { version = "0.13", features = ["blocking", "cookies", "json", "query"] }
-serde_json = "1.0.151"
+reqwest = { version = "0.13", features = ["blocking", "cookies", "json", "query"], optional = true }
 zip = "8.6.0"
 gdtf_derive = { path = "./gdtf_derive"}
 bytes = "1.12.1"
+serde_ignored = "0.1.14"
+
+[dev-dependencies]
+serde_json = "1.0.151"
