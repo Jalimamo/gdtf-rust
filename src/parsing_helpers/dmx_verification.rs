@@ -364,7 +364,7 @@ impl DMXMode {
         Ok(parts)
     }
 
-    fn find_channel(&self, name: &str) -> Result<&DMXChannel, String> {
+    pub(crate) fn find_channel(&self, name: &str) -> Result<&DMXChannel, String> {
         self.dmx_channels.dmx_channels.iter()
             .find(|channel| channel.name() == name)
             .ok_or_else(|| format!("ModeMaster channel '{}' does not exist in DMX mode '{}'", name, self.name))

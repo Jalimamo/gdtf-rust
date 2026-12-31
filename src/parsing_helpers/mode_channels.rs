@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use crate::gdtf_xml_scheme::FixtureType;
-use crate::gdtf_xml_scheme::dmx_modes::{DMXChannel, DMXMode};
+use crate::gdtf_xml_scheme::dmx_modes::{DMXChannel, DMXMode, DMXRelation};
 use crate::gdtf_xml_scheme::geometries::{GeometryItem, GeometryReference, GeometryReferenceDmxBreak, TopLevelGeometry};
 use crate::parsing_helpers::{DMXBreak, DMXAddress};
 use crate::parsing_helpers::names_and_references::{combine_breaks, GeometryNameReference};
@@ -20,6 +20,58 @@ pub struct ChannelInstance<'a> {
     /// From coarse to fine and relative to the start address of the DMX break, so 1 is the start address itself.
     /// Empty for virtual channels.
     pub addresses: Vec<u32>,
+}
+
+impl<'a> ChannelInstance<'a> {
+    /// Finds the channel that is meant by a ModeMaster, a relation or the condition of a gap. `self` is the channel that
+    /// depends on it, `name` the name of the `DMXChannel` and `channels` all channels of the mode.
+    ///
+    /// Channels in the same GeometryReference are preferred, then the ones further out. So a channel of pixel 7 finds the
+    /// master in pixel 7, or the common master of all pixels. A channel in another reference is only used, if it is the
+    /// only one with this name. None, if there is no such channel or if it is ambiguous.
+    pub fn find_master<'b>(&self, name: &str, channels: &'b [ChannelInstance<'a>]) -> Option<&'b ChannelInstance<'a>> {
+        let masters: Vec<_> = channels.iter().filter(|master| master.channel.name() == name).collect();
+
+        if let [only_master] = masters.as_slice() {
+            return Some(only_master);
+        }
+
+        masters.into_iter()
+            .filter(|master| self.is_inside_reference_of(master))
+            .max_by_key(|master| master.reference_path().len())
+    }
+
+    /// Whether the innermost GeometryReference of the other channel also contains this channel
+    fn is_inside_reference_of(&self, other: &ChannelInstance) -> bool {
+        let reference_path = other.reference_path();
+
+        self.path.len() >= reference_path.len()
+            && self.path.iter().zip(reference_path).all(|(own, other)| own.name() == other.name())
+    }
+
+    /// The path to the innermost GeometryReference, empty if there is none
+    fn reference_path(&self) -> &[&'a GeometryItem] {
+        let end = self.path.iter()
+            .rposition(|item| matches!(item, GeometryItem::GeometryReference(_)))
+            .map_or(0, |index| index + 1);
+
+        &self.path[..end]
+    }
+
+    fn has_all_mode_masters(&self, channels: &[ChannelInstance<'a>]) -> Result<(), String> {
+        let functions = self.channel.logical_channels.iter().flat_map(|logical_channel| &logical_channel.channel_functions);
+
+        for function in functions {
+            if let Some(name) = function.mode_master.channel_name() && self.find_master(name, channels).is_none() {
+                return Err(format!(
+                    "ModeMaster '{}' of ChannelFunction '{}' is ambiguous or not part of the DMXMode for the channel in '{}'",
+                    function.mode_master.path_string(), function.name, path_string(&self.path)
+                ));
+            }
+        }
+
+        Ok(())
+    }
 }
 
 impl FixtureType {
@@ -141,6 +193,24 @@ impl<'a> ModeChannels<'a> {
         }
 
         Ok(result)
+    }
+
+    /// Otherwise it would be unclear which functions are active
+    pub(crate) fn verify_mode_masters(&self) -> Result<(), String> {
+        self.instances.iter().try_for_each(|instance| instance.has_all_mode_masters(&self.instances))
+    }
+
+    /// Whether every follower has exactly one master. Relations with unknown names are not checked here.
+    pub(crate) fn is_clear_relation(&self, relation: &DMXRelation, mode: &DMXMode) -> bool {
+        let (Some(master), Some(follower)) = (relation.master.names.first(), relation.follower.names.first()) else {
+            return true;
+        };
+        if mode.find_channel(master).is_err() || mode.find_channel(follower).is_err() {
+            return true;
+        }
+
+        let mut followers = self.instances.iter().filter(|instance| instance.channel.name() == *follower).peekable();
+        followers.peek().is_some() && followers.all(|instance| instance.find_master(master, &self.instances).is_some())
     }
 
     fn add_instance(
@@ -283,6 +353,24 @@ mod tests {
     }
 
     #[test]
+    fn overwrite_in_another_mode_keeps_the_break() {
+        let modes = ["1", "Overwrite"].map(|dmx_break| format!(
+            r#"<DMXMode Name="{dmx_break}" Geometry="Base"><DMXChannels>{}</DMXChannels></DMXMode>"#,
+            channel("Pixel", "A", dmx_break, "1")
+        ));
+        let (fixture_type, _) = verify_gdtf(
+            r#"<Geometry Name="Base"><GeometryReference Name="Pixel 1" Geometry="Pixel">
+                <Break DMXOffset="5" DMXBreak="1"/>
+            </GeometryReference></Geometry><Geometry Name="Pixel"/>"#,
+            &modes.concat(),
+        ).unwrap();
+
+        for name in ["1", "Overwrite"] {
+            assert_eq!(fixture_type.channels(fixture_type.mode(name).unwrap())[0].addresses, [5]);
+        }
+    }
+
+    #[test]
     fn missing_break_causes_a_warning() {
         let (instances, warnings) = find(
             r#"<Geometry Name="Base"><GeometryReference Name="Pixel 1" Geometry="Pixel">
@@ -310,5 +398,78 @@ mod tests {
             assert_eq!(instances.get(1).map(String::as_str), expected);
             assert_eq!(warnings.len(), 1, "{:?}", warnings);
         }
+    }
+
+    const PIXELS: &str = r#"
+        <Geometry Name="Base">
+            <GeometryReference Name="Pixel 1" Geometry="Pixel"><Break DMXOffset="11" DMXBreak="1"/></GeometryReference>
+            <GeometryReference Name="Pixel 2" Geometry="Pixel"><Break DMXOffset="21" DMXBreak="1"/></GeometryReference>
+        </Geometry>
+        <Geometry Name="Pixel"><Geometry Name="Led"/></Geometry>
+        <Geometry Name="Other"/>"#;
+
+    fn dependent_channel(geometry: &str, attribute: &str, offset: &str, master: &str) -> String {
+        channel(geometry, attribute, "1", offset).replace(
+            "<ChannelFunction", &format!(r#"<ChannelFunction ModeMaster="{master}" ModeFrom="0/1" ModeTo="9/1""#)
+        )
+    }
+
+    #[test]
+    fn master_is_searched_from_the_inside_to_the_outside() {
+        let channels = channel("Base", "A", "1", "1") + &channel("Pixel", "B", "1", "1")
+            + &dependent_channel("Led", "A", "2", "Base_A") + &dependent_channel("Led", "C", "3", "Pixel_B");
+        let mode = format!(r#"<DMXMode Name="Mode" Geometry="Base"><DMXChannels>{channels}</DMXChannels></DMXMode>"#);
+        let (fixture_type, _) = verify_gdtf(PIXELS, &mode).unwrap();
+        let channels = fixture_type.channels(fixture_type.mode("Mode").unwrap());
+
+        for (address, master, expected) in [
+            (12, "Base_A", Some(1)), (22, "Base_A", Some(1)), (13, "Pixel_B", Some(11)), (23, "Pixel_B", Some(21)),
+            (1, "Pixel_B", None), (1, "Unknown", None),
+        ] {
+            let dependent = channels.iter().find(|channel| channel.addresses == [address]).unwrap();
+            let found = dependent.find_master(master, &channels).map(|master| master.addresses[0]);
+            assert_eq!(found, expected, "{} from address {}", master, address);
+        }
+    }
+
+    #[test]
+    fn only_master_is_found_in_another_reference() {
+        let geometries = r#"
+            <Geometry Name="Base">
+                <GeometryReference Name="Pixel 1" Geometry="Pixel"><Break DMXOffset="11" DMXBreak="1"/></GeometryReference>
+            </Geometry>
+            <Geometry Name="Pixel"/>"#;
+        let channels = channel("Pixel", "B", "1", "1") + &dependent_channel("Base", "A", "1", "Pixel_B");
+        let mode = format!(r#"<DMXMode Name="Mode" Geometry="Base"><DMXChannels>{channels}</DMXChannels></DMXMode>"#);
+        let (fixture_type, _) = verify_gdtf(geometries, &mode).unwrap();
+
+        let channels = fixture_type.channels(fixture_type.mode("Mode").unwrap());
+        assert_eq!(channels[1].find_master("Pixel_B", &channels).unwrap().addresses, [11]);
+    }
+
+    #[test]
+    fn unclear_mode_masters_are_rejected() {
+        for (geometry, offset) in [("Pixel", "1"), ("Other", "")] {
+            let channels = channel(geometry, "B", "1", offset) + &dependent_channel("Base", "A", "1", &format!("{geometry}_B"));
+            let error = find(PIXELS, &channels).unwrap_err();
+            assert!(error.contains("is ambiguous or not part of the DMXMode"), "{}", error);
+        }
+    }
+
+    #[test]
+    fn unclear_relations_are_removed() {
+        let channels = channel("Base", "A", "1", "1") + &channel("Pixel", "B", "1", "1") + &channel("Led", "C", "1", "2");
+        let relation = |master: &str, follower: &str| format!(
+            r#"<Relation Name="{master}" Master="{master}" Follower="{follower}" Type="Multiply"/>"#
+        );
+        let relations = relation("Base_A", "Led_C.C.1") + &relation("Pixel_B", "Led_C.C.1") + &relation("Pixel_B", "Base_A.A.1");
+        let mode = format!(
+            r#"<DMXMode Name="Mode" Geometry="Base"><DMXChannels>{channels}</DMXChannels><Relations>{relations}</Relations></DMXMode>"#
+        );
+
+        let (fixture_type, warnings) = verify_gdtf(PIXELS, &mode).unwrap();
+        let relations = &fixture_type.mode("Mode").unwrap().relations.as_ref().unwrap().dmx_channels;
+        assert_eq!(relations.iter().map(|relation| relation.follower.to_string()).collect::<Vec<_>>(), ["Led_C.C.1"; 2]);
+        assert!(warnings.len() == 1 && warnings[0].contains("Base_A.A.1"), "{:?}", warnings);
     }
 }

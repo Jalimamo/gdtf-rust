@@ -1032,7 +1032,41 @@ impl VerifySelf for DMXMode {
             Self::verify_logical_channels(channel)?;
         }
 
-        Ok(ModeChannels::find(self, &fixture_type.geometries.geometries)?.warnings)
+        let channels = ModeChannels::find(self, &fixture_type.geometries.geometries)?;
+        channels.verify_mode_masters()?;
+        let is_clear = self.find_clear_relations(&channels);
+
+        let mut warnings = channels.warnings;
+        warnings.extend(self.remove_unclear_relations(is_clear));
+        Ok(warnings)
+    }
+}
+
+impl DMXMode {
+    /// For every relation, whether it is clear which channels it connects
+    fn find_clear_relations(&self, channels: &ModeChannels) -> Vec<bool> {
+        self.relations.iter()
+            .flat_map(|relations| &relations.dmx_channels)
+            .map(|relation| channels.is_clear_relation(relation, self))
+            .collect()
+    }
+
+    fn remove_unclear_relations(&mut self, is_clear: Vec<bool>) -> Vec<VerifyWarning> {
+        let Some(relations) = &mut self.relations else {
+            return Vec::new();
+        };
+
+        let (clear, unclear): (Vec<_>, Vec<_>) = std::mem::take(&mut relations.dmx_channels).into_iter()
+            .zip(is_clear)
+            .partition(|(_, is_clear)| *is_clear);
+        relations.dmx_channels = clear.into_iter().map(|(relation, _)| relation).collect();
+
+        unclear.into_iter()
+            .map(|(relation, _)| InvalidInformationDiscarded(format!(
+                "Relation '{}' from '{}' to '{}' is ambiguous, or one of the channels is not part of the DMXMode. The \
+                 relation will be removed.", relation.name, relation.master, relation.follower
+            )))
+            .collect()
     }
 }
 
