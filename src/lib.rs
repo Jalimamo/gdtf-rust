@@ -1,7 +1,7 @@
 //! Reads and verifies GDTF files.
 //!
 //! ```no_run
-//! use xml_test::GdtfFile;
+//! use gdtf_parser::GdtfFile;
 //!
 //! let file = GdtfFile::from_bytes(std::fs::read("fixture.gdtf")?)?;
 //!

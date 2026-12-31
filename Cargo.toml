@@ -1,5 +1,5 @@
 [package]
-name = "xml-test"
+name = "gdtf-parser"
 version = "0.1.0"
 edition = "2024"
 # Downloads all fixtures of GDTF-Share, which is only useful for the development of this crate

@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 use bytes::Bytes;
-use xml_test::{GdtfError, GdtfFile, VerifyWarning};
-use xml_test::gdtf_share::{GdtfShare, ShareFixture};
+use gdtf_parser::{GdtfError, GdtfFile, VerifyWarning};
+use gdtf_parser::gdtf_share::{GdtfShare, ShareFixture};
 use zip::ZipArchive;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
